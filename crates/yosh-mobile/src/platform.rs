@@ -48,4 +48,21 @@ pub trait Platform: 'static {
     /// A key press the shell didn't use (Android: a volume key goes back to the
     /// system volume).
     fn unused_key(&self, code: KeyCode);
+    /// How the library's location reads in the library header. Default: the path.
+    /// (iOS: the app's own folder, as the Files app names it.)
+    fn library_label(&self, root: &Path) -> String {
+        root.display().to_string()
+    }
+    /// Whether the user may point the library at another folder ("Change library…").
+    /// Default yes. (iOS: no; the sandbox only lets the app browse its own folder.)
+    fn can_change_library(&self) -> bool {
+        true
+    }
+    /// Whether `default_library_root` can move between runs, so paths under it are
+    /// persisted relative to it (`@lib/…`). Default no: the files keep absolute paths,
+    /// as before. (iOS: yes; the app's container path changes on reinstall, and Apple
+    /// doesn't promise it across updates.)
+    fn relocatable_library(&self) -> bool {
+        false
+    }
 }
