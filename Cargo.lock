@@ -5354,6 +5354,7 @@ dependencies = [
  "fast_image_resize",
  "log",
  "natord",
+ "skrifa",
  "wgpu",
  "winit",
  "yosh-engine",

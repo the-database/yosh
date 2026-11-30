@@ -45,6 +45,15 @@ pub trait Platform: 'static {
     fn max_cpu_khz(&self) -> Option<u64>;
     /// A CJK font collection (Noto Sans CJK face order) for the UI's fallback.
     fn cjk_font_bytes(&self) -> Option<Vec<u8>>;
+    /// The CJK fallback fonts, most preferred first, as (font file, face in it), for
+    /// the UI language's CJK preference `lang_face` (Noto Sans CJK's face order:
+    /// 0 Japanese, 1 Korean, 2 Simplified Chinese, 3 Traditional Chinese). For
+    /// platforms whose CJK fonts are separate files; the slices live for the process
+    /// (typically mapped, not copied). Default `None`: the one collection from
+    /// `cjk_font_bytes`, at face `lang_face`.
+    fn cjk_fonts(&self, _lang_face: u32) -> Option<Vec<(&'static [u8], u32)>> {
+        None
+    }
     /// A key press the shell didn't use (Android: a volume key goes back to the
     /// system volume).
     fn unused_key(&self, code: KeyCode);
