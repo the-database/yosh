@@ -1,0 +1,22 @@
+[package]
+name = "yosh-ios"
+version = "0.1.0"
+edition = "2024"
+description = "yosh's iOS / iPadOS shell: the shared mobile shell (yosh-mobile) over UIKit"
+
+[lib]
+name = "yosh_ios"
+# A static library the Xcode wrapper app (app/) links and calls `yosh_ios_main` from.
+crate-type = ["staticlib", "rlib"]
+
+# The shell is iOS-only (the desktop shell is `crates/yosh`). Keeping the deps under a target gate
+# means a host `cargo build` over the workspace compiles this crate to an empty library instantly.
+[target.'cfg(target_os = "ios")'.dependencies]
+yosh-engine = { path = "../yosh-engine", default-features = false }
+yosh-mobile = { path = "../yosh-mobile" }
+winit = "0.30.13"
+log = "0.4"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSString", "NSURL", "NSProcessInfo", "NSFileManager", "NSPathUtilities", "NSLocale", "NSError"] }
+objc2-ui-kit = { version = "0.3", features = ["UIApplication", "UIResponder", "UIViewController", "UIDocumentPickerViewController", "UIView", "UIWindow", "UIScreen", "UITraitCollection", "UIInterface", "UIGeometry", "UIScene", "UIWindowScene", "objc2-uniform-type-identifiers"] }
+objc2-uniform-type-identifiers = { version = "0.3", features = ["UTType", "UTCoreTypes"] }

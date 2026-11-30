@@ -1,0 +1,46 @@
+# The iOS / iPadOS wrapper app around crates/yosh-ios (XcodeGen: `xcodegen generate` here, then
+# open Yosh.xcodeproj or build with xcodebuild). The Rust static library is built by
+# build-rust.sh before each build. Set DEVELOPMENT_TEAM (Xcode's Signing & Capabilities, or
+# below) to sign for a device.
+name: Yosh
+options:
+  bundleIdPrefix: dev.thedatabase
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  Yosh:
+    type: application
+    platform: iOS
+    sources:
+      - path: main.m
+    preBuildScripts:
+      - name: Build the Rust shell (yosh-ios)
+        script: "\"$SRCROOT/build-rust.sh\""
+        basedOnDependencyAnalysis: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.thedatabase.yosh
+        PRODUCT_NAME: yosh
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: yosh
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIFileSharingEnabled: YES
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        ENABLE_BITCODE: NO
+        DEAD_CODE_STRIPPING: YES
+        "LIBRARY_SEARCH_PATHS[sdk=iphoneos*]": "$(SRCROOT)/../../../target/aarch64-apple-ios/release"
+        "LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]": "$(SRCROOT)/../../../target/aarch64-apple-ios-sim/release"
+        OTHER_LDFLAGS: ["-lyosh_ios", "-lc++"]
+    dependencies:
+      - sdk: UIKit.framework
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: CoreGraphics.framework
+      - sdk: Foundation.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: Security.framework
