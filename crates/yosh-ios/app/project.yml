@@ -26,6 +26,8 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: yosh
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        # the UIScene lifecycle, which iOS 27 requires (Info.plist, merged into the generated one)
+        INFOPLIST_FILE: Info.plist
         INFOPLIST_KEY_UIFileSharingEnabled: YES
         INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
