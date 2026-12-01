@@ -178,6 +178,7 @@ pub static JA: Strings = Strings {
     change_library: "📂 ライブラリを変更…",
     scanning_library: "ライブラリをスキャン中…",
     no_comics_found: "コミックが見つかりません —「ライブラリを変更…」でコミックのフォルダーを選んでください。",
+    no_comics_add_here: |w| format!("まだコミックがありません。{w} にコピーするか、「ファイルを開く…」を使ってください。"),
     recently_read: "最近読んだ本",
     reading: "読書中",
     reading_unread: |n| format!("読書中 · 未読 {n} 冊"),

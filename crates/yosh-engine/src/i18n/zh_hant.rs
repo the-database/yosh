@@ -178,6 +178,7 @@ pub static ZH_HANT: Strings = Strings {
     change_library: "📂 變更書庫…",
     scanning_library: "正在掃描書庫…",
     no_comics_found: "此處找不到漫畫 — 請使用「變更書庫…」選擇漫畫資料夾。",
+    no_comics_add_here: |w| format!("這裡還沒有漫畫。請將漫畫複製到 {w}，或使用「開啟檔案…」。"),
     recently_read: "最近閱讀",
     reading: "閱讀中",
     reading_unread: |n| format!("閱讀中 · {n} 本未讀"),

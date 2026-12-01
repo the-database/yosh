@@ -178,6 +178,7 @@ pub static KO: Strings = Strings {
     change_library: "📂 서재 변경…",
     scanning_library: "서재 검색 중…",
     no_comics_found: "여기에서 만화를 찾을 수 없습니다 — “서재 변경…”으로 만화 폴더를 선택하세요.",
+    no_comics_add_here: |w| format!("아직 만화가 없습니다. {w}에 복사하거나 “파일 열기…”를 사용하세요."),
     recently_read: "최근에 읽은 책",
     reading: "읽는 중",
     reading_unread: |n| format!("읽는 중 · 안 읽음 {n}권"),

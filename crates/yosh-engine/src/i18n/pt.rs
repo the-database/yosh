@@ -178,6 +178,7 @@ pub static PT: Strings = Strings {
     change_library: "📂 Mudar biblioteca…",
     scanning_library: "Verificando a biblioteca…",
     no_comics_found: "Nenhum quadrinho encontrado aqui — use “Mudar biblioteca…” para escolher sua pasta de quadrinhos.",
+    no_comics_add_here: |w| format!("Ainda não há quadrinhos aqui. Copie alguns para {w} ou use “Abrir arquivo…”."),
     recently_read: "Lidos recentemente",
     reading: "Lendo",
     reading_unread: |n| format!("Lendo · {n} não lidos"),
