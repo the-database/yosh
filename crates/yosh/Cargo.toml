@@ -18,7 +18,7 @@ egui-winit = "0.36"
 # toolchain; the same crate the Android shell uses, so the carets render
 # identically and never fall back to tofu boxes).
 egui-phosphor = { version = "0.14", default-features = false, features = ["fill"] }
-rfd = "0.17"
+rfd = "0.18"
 # The shell still uses a few engine deps directly: `image` for the window icon,
 # the info-overlay format probe, and egui cover thumbnails; `jxl-oxide` only to
 # name a JXL's pixel format in that overlay (the engine does the real decode);
