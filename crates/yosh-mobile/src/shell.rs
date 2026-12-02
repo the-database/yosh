@@ -98,6 +98,8 @@ pub struct Shell {
     /// The library dir to open the browser at (persisted across launches).
     init_lib_dir: PathBuf,
     pub(crate) lib_dir_file: Option<PathBuf>,
+    /// How persisted paths are written and read ([`KeyCodec`]).
+    pub(crate) key_codec: KeyCodec,
     /// Persisted viewing options (direction, layout, fit, page-turn animation) +
     /// where they live.
     init_view: InitView,
@@ -140,23 +142,25 @@ impl Shell {
         // state (see the `applied_keep_on` block in `RedrawRequested`), because holding
         // the screen awake while the user is browsing the library — or staring at the
         // empty state — is just battery drain with no page to read.
+        // Paths under the library root persist relative to it where it can move.
+        let key_codec = KeyCodec::new(platform.as_ref());
         // Per-comic reading positions persist in the app's private dir.
         let pos_path = platform.data_dir().map(|p| p.join("positions.tsv"));
-        let positions = pos_path.as_deref().map(load_positions).unwrap_or_default();
+        let positions = pos_path.as_deref().map(|p| load_positions(p, &key_codec)).unwrap_or_default();
         // Reading progress (furthest page seen + total) → the library's read states.
         let progress_path = platform.data_dir().map(|p| p.join("progress.tsv"));
-        let progress = progress_path.as_deref().map(load_progress).unwrap_or_default();
+        let progress = progress_path.as_deref().map(|p| load_progress(p, &key_codec)).unwrap_or_default();
         // Series the user collapsed in the library (default expanded).
         let collapsed_path = platform.data_dir().map(|p| p.join("collapsed.txt"));
-        let collapsed = collapsed_path.as_deref().map(load_collapsed).unwrap_or_default();
+        let collapsed = collapsed_path.as_deref().map(|p| load_collapsed(p, &key_codec)).unwrap_or_default();
         // Most-recently-read volume keys (MRU, newest first): resume target + shelf.
         let recents_path = platform.data_dir().map(|p| p.join("recents.txt"));
-        let recents = recents_path.as_deref().map(load_recents).unwrap_or_default();
+        let recents = recents_path.as_deref().map(|p| load_recents(p, &key_codec)).unwrap_or_default();
         let lib_dir_file = platform.data_dir().map(|p| p.join("libroot.txt"));
         let init_lib_dir = lib_dir_file
             .as_deref()
             .and_then(|p| std::fs::read_to_string(p).ok())
-            .map(|s| PathBuf::from(s.trim()))
+            .map(|s| PathBuf::from(key_codec.decode(s.trim())))
             .filter(|p| p.is_dir())
             .unwrap_or_else(|| platform.default_library_root());
         // Persisted viewing options (direction / layout / fit); default RTL manga order.
@@ -219,6 +223,7 @@ impl Shell {
             has_files: false,
             init_lib_dir,
             lib_dir_file,
+            key_codec,
             init_view,
             view_file,
             gestures: TouchGestures::new(),

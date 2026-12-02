@@ -620,12 +620,13 @@ impl App {
         let (lib_dir_str, lib_root_str) = if library_view {
             (
                 self.lib_dir.display().to_string(),
-                self.lib_root.display().to_string(),
+                self.platform.library_label(&self.lib_root),
             )
         } else {
             (String::new(), String::new())
         };
         let browse = self.lib_browse;
+        let can_change_library = self.platform.can_change_library();
         let series_pending = self.series_pending;
         let browse_pending = self.browse_pending;
         // Browse mode (choose a library root) lists folders only — owned snapshot.
@@ -866,9 +867,10 @@ impl App {
                             {
                                 close_lib = true;
                             }
-                            if ui
-                                .button(egui::RichText::new(tr().change_library).size(18.0))
-                                .clicked()
+                            if can_change_library
+                                && ui
+                                    .button(egui::RichText::new(tr().change_library).size(18.0))
+                                    .clicked()
                             {
                                 enter_browse = true;
                             }

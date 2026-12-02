@@ -45,7 +45,33 @@ pub trait Platform: 'static {
     fn max_cpu_khz(&self) -> Option<u64>;
     /// A CJK font collection (Noto Sans CJK face order) for the UI's fallback.
     fn cjk_font_bytes(&self) -> Option<Vec<u8>>;
+    /// The CJK fallback fonts, most preferred first, as (font file, face in it), for
+    /// the UI language's CJK preference `lang_face` (Noto Sans CJK's face order:
+    /// 0 Japanese, 1 Korean, 2 Simplified Chinese, 3 Traditional Chinese). For
+    /// platforms whose CJK fonts are separate files; the slices live for the process
+    /// (typically mapped, not copied). Default `None`: the one collection from
+    /// `cjk_font_bytes`, at face `lang_face`.
+    fn cjk_fonts(&self, _lang_face: u32) -> Option<Vec<(&'static [u8], u32)>> {
+        None
+    }
     /// A key press the shell didn't use (Android: a volume key goes back to the
     /// system volume).
     fn unused_key(&self, code: KeyCode);
+    /// How the library's location reads in the library header. Default: the path.
+    /// (iOS: the app's own folder, as the Files app names it.)
+    fn library_label(&self, root: &Path) -> String {
+        root.display().to_string()
+    }
+    /// Whether the user may point the library at another folder ("Change library…").
+    /// Default yes. (iOS: no; the sandbox only lets the app browse its own folder.)
+    fn can_change_library(&self) -> bool {
+        true
+    }
+    /// Whether `default_library_root` can move between runs, so paths under it are
+    /// persisted relative to it (`@lib/…`). Default no: the files keep absolute paths,
+    /// as before. (iOS: yes; the app's container path changes on reinstall, and Apple
+    /// doesn't promise it across updates.)
+    fn relocatable_library(&self) -> bool {
+        false
+    }
 }

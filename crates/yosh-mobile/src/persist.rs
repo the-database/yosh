@@ -9,6 +9,48 @@ pub(crate) const RECENTS_CAP: usize = 32;
 /// it, so a burst of page turns costs one write instead of one per flip.
 const SAVE_DEBOUNCE: Duration = Duration::from_secs(2);
 
+/// The prefix of a persisted path stored relative to the library root.
+const LIB_PREFIX: &str = "@lib/";
+
+/// Library-relative persisted paths ([`Platform::relocatable_library`]): a path under
+/// the library root is written as `@lib/<relative path>` and read back against the
+/// root of the current run, so positions, progress and recents survive the root
+/// moving (iOS moves an app's container on reinstall). Off (the default), every path
+/// is written and read as it is. Absolute entries always read as they are, so older
+/// files keep working.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct KeyCodec {
+    root: Option<PathBuf>,
+}
+
+impl KeyCodec {
+    pub(crate) fn new(platform: &dyn Platform) -> Self {
+        Self { root: platform.relocatable_library().then(|| platform.default_library_root()) }
+    }
+
+    /// The form a path is persisted in.
+    pub(crate) fn encode(&self, key: &str) -> String {
+        if let Some(root) = &self.root
+            && let Ok(rel) = Path::new(key).strip_prefix(root)
+            && let Some(rel) = rel.to_str()
+        {
+            return format!("{LIB_PREFIX}{rel}");
+        }
+        key.to_string()
+    }
+
+    /// A persisted path in this run's terms.
+    pub(crate) fn decode(&self, stored: &str) -> String {
+        if let Some(root) = &self.root
+            && let Some(rel) = stored.strip_prefix(LIB_PREFIX)
+        {
+            let p = if rel.is_empty() { root.clone() } else { root.join(rel) };
+            return p.to_string_lossy().into_owned();
+        }
+        stored.to_string()
+    }
+}
+
 impl Shell {
     /// Note that the reading position — and the progress map that rides with it —
     /// changed. The write itself is debounced; see [`Shell::flush_saves`].
@@ -38,7 +80,7 @@ impl Shell {
         {
             let mut out = String::new();
             for (k, v) in &self.positions {
-                out.push_str(&format!("{v}\t{k}\n"));
+                out.push_str(&format!("{v}\t{}\n", self.key_codec.encode(k)));
             }
             write_atomic(path, &out);
         }
@@ -47,21 +89,22 @@ impl Shell {
         {
             let mut out = String::new();
             for (k, (furthest, total)) in &self.progress {
-                out.push_str(&format!("{furthest}\t{total}\t{k}\n"));
+                out.push_str(&format!("{furthest}\t{total}\t{}\n", self.key_codec.encode(k)));
             }
             write_atomic(path, &out);
         }
         if std::mem::take(&mut self.dirty_recents)
             && let Some(path) = &self.recents_path
         {
-            write_atomic(path, &self.recents.join("\n"));
+            let keys: Vec<String> = self.recents.iter().map(|k| self.key_codec.encode(k)).collect();
+            write_atomic(path, &keys.join("\n"));
         }
         if std::mem::take(&mut self.dirty_collapsed)
             && let Some(path) = &self.collapsed_path
         {
             let mut out = String::new();
             for p in &self.collapsed {
-                out.push_str(&format!("{}\n", p.display()));
+                out.push_str(&format!("{}\n", self.key_codec.encode(&p.to_string_lossy())));
             }
             write_atomic(path, &out);
         }
@@ -90,7 +133,7 @@ impl Shell {
         if std::mem::take(&mut self.dirty_libroot)
             && let (Some(path), Some(app)) = (&self.lib_dir_file, &self.app)
         {
-            write_atomic(path, &app.lib_root.to_string_lossy());
+            write_atomic(path, &self.key_codec.encode(&app.lib_root.to_string_lossy()));
         }
     }
 
@@ -275,7 +318,7 @@ fn save_view(
     write_atomic(path, &format!("{d},{l},{f},{a},{s},{r},{t},{p},{sp},{ss},{nu},{vk},{lg}"));
 }
 
-pub(crate) fn load_progress(path: &std::path::Path) -> HashMap<String, (u32, u32)> {
+pub(crate) fn load_progress(path: &std::path::Path, codec: &KeyCodec) -> HashMap<String, (u32, u32)> {
     let mut map = HashMap::new();
     if let Ok(s) = std::fs::read_to_string(path) {
         for line in s.lines() {
@@ -284,36 +327,77 @@ pub(crate) fn load_progress(path: &std::path::Path) -> HashMap<String, (u32, u32
                 && let Some((total, key)) = rest.split_once('\t')
                 && let (Ok(f), Ok(t)) = (furthest.parse(), total.parse())
             {
-                map.insert(key.to_string(), (f, t));
+                map.insert(codec.decode(key), (f, t));
             }
         }
     }
     map
 }
 
-pub(crate) fn load_collapsed(path: &std::path::Path) -> std::collections::HashSet<PathBuf> {
+pub(crate) fn load_collapsed(path: &std::path::Path, codec: &KeyCodec) -> std::collections::HashSet<PathBuf> {
     std::fs::read_to_string(path)
-        .map(|s| s.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect())
+        .map(|s| s.lines().filter(|l| !l.is_empty()).map(|l| PathBuf::from(codec.decode(l))).collect())
         .unwrap_or_default()
 }
 
 /// Load the most-recently-read list (one volume key per line, newest first).
-pub(crate) fn load_recents(path: &std::path::Path) -> Vec<String> {
+pub(crate) fn load_recents(path: &std::path::Path, codec: &KeyCodec) -> Vec<String> {
     std::fs::read_to_string(path)
-        .map(|s| s.lines().filter(|l| !l.is_empty()).map(String::from).collect())
+        .map(|s| s.lines().filter(|l| !l.is_empty()).map(|l| codec.decode(l)).collect())
         .unwrap_or_default()
 }
 
-pub(crate) fn load_positions(path: &std::path::Path) -> HashMap<String, usize> {
+pub(crate) fn load_positions(path: &std::path::Path, codec: &KeyCodec) -> HashMap<String, usize> {
     let mut map = HashMap::new();
     if let Ok(s) = std::fs::read_to_string(path) {
         for line in s.lines() {
             if let Some((idx, key)) = line.split_once('\t')
                 && let Ok(i) = idx.parse()
             {
-                map.insert(key.to_string(), i);
+                map.insert(codec.decode(key), i);
             }
         }
     }
     map
+}
+
+#[cfg(test)]
+mod key_codec_tests {
+    use super::*;
+
+    fn codec(root: Option<&str>) -> KeyCodec {
+        KeyCodec { root: root.map(PathBuf::from) }
+    }
+
+    #[test]
+    fn off_keeps_paths_as_they_are() {
+        let c = codec(None);
+        assert_eq!(c.encode("/a/Documents/x.cbz"), "/a/Documents/x.cbz");
+        assert_eq!(c.decode("@lib/x.cbz"), "@lib/x.cbz");
+    }
+
+    #[test]
+    fn paths_under_the_root_follow_it_when_it_moves() {
+        let old = codec(Some("/var/mobile/Containers/Data/Application/AAAA/Documents"));
+        let stored = old.encode("/var/mobile/Containers/Data/Application/AAAA/Documents/Series/v01.cbz");
+        assert_eq!(stored, "@lib/Series/v01.cbz");
+        let new = codec(Some("/var/mobile/Containers/Data/Application/BBBB/Documents"));
+        assert_eq!(new.decode(&stored), "/var/mobile/Containers/Data/Application/BBBB/Documents/Series/v01.cbz");
+    }
+
+    #[test]
+    fn other_paths_and_older_absolute_entries_stay_absolute() {
+        let c = codec(Some("/root/Documents"));
+        assert_eq!(c.encode("/elsewhere/x.cbz"), "/elsewhere/x.cbz");
+        assert_eq!(c.encode("/root/DocumentsX/x.cbz"), "/root/DocumentsX/x.cbz");
+        assert_eq!(c.decode("/root/Documents/x.cbz"), "/root/Documents/x.cbz");
+    }
+
+    #[test]
+    fn the_root_itself_round_trips() {
+        let c = codec(Some("/root/Documents"));
+        let stored = c.encode("/root/Documents");
+        assert_eq!(stored, "@lib/");
+        assert_eq!(PathBuf::from(c.decode(&stored)), PathBuf::from("/root/Documents"));
+    }
 }

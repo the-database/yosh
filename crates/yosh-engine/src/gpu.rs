@@ -64,10 +64,11 @@ impl GpuContext {
         }))
         .expect("request adapter");
         let adapter_info = adapter.get_info();
-        let required_limits = wgpu::Limits {
-            max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
-            ..wgpu::Limits::default()
-        };
+        // The adapter's own limits: always grantable, and they include its full
+        // `max_texture_dimension_2d` (wgpu's default is 8192). wgpu's defaults are not:
+        // the iOS Simulator's Metal offers 15 `max_inter_stage_shader_variables`, one
+        // under the default, so asking for the defaults failed there.
+        let required_limits = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_limits,
             ..Default::default()

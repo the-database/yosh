@@ -31,6 +31,8 @@ egui-winit = { version = "0.36", default-features = false }
 # thin `regular`. Installed as a Proportional-family fallback (see the font setup)
 # so icon glyphs render in normal labels/buttons.
 egui-phosphor = { version = "0.14", default-features = false, features = ["fill"] }
+# egui's own font reader (same version): vertical metrics to line up fallback fonts.
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
 # Natural-order sort for the library (vol 2 before vol 10).
 natord = "1"
 # Resizer for the engine's decode_and_downscale (library cover thumbnails).
