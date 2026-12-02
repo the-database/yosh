@@ -56,15 +56,23 @@ pub enum Backend {
     /// rejects it ([`Aji::devices`] errors), and there is no automatic fallback:
     /// callers retry on [`Backend::TensorRt`] themselves.
     TensorRtRtx = 3,
+    /// libaji's native kernels on Vulkan (`aji_vk`; in development, built with
+    /// `AJI_VULKAN`): every model must lower to them — one that can't is
+    /// refused at load with the reason — and there is no engine fallback.
+    /// Windows, Linux and Android. A libaji not built with `AJI_VULKAN`
+    /// (or one without `aji_vk.dll` / `libaji_vk.so`) rejects it
+    /// ([`Aji::devices`] errors).
+    Vulkan = 4,
 }
 
 impl Backend {
-    /// The name users see ("TensorRT", "DirectML", "TensorRT-RTX").
+    /// The name users see ("TensorRT", "DirectML", "TensorRT-RTX", "Vulkan").
     pub fn label(self) -> &'static str {
         match self {
             Backend::TensorRt => "TensorRT",
             Backend::DirectMl => "DirectML",
             Backend::TensorRtRtx => "TensorRT-RTX",
+            Backend::Vulkan => "Vulkan",
         }
     }
 
