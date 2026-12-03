@@ -179,6 +179,7 @@ pub static RU: Strings = Strings {
     change_library: "📂 Сменить библиотеку…",
     scanning_library: "Сканирование библиотеки…",
     no_comics_found: "Здесь нет комиксов — выберите папку с комиксами через «Сменить библиотеку…».",
+    no_comics_add_here: |w| format!("Здесь пока нет комиксов. Скопируйте их в {w} или нажмите «Открыть файл…»."),
     recently_read: "Недавно прочитанные",
     reading: "Читается",
     reading_unread: |n| format!("Читается · не прочитано: {n}"),

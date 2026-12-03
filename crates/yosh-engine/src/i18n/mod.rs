@@ -422,6 +422,8 @@ pub struct Strings {
     pub change_library: &'static str,
     pub scanning_library: &'static str,
     pub no_comics_found: &'static str,
+    /// An empty library the user can't point elsewhere, only fill: where to put comics.
+    pub no_comics_add_here: fn(&str) -> String,
     pub recently_read: &'static str,
     /// Series status: some volumes started, none unread / some unread / all read.
     pub reading: &'static str,
@@ -724,6 +726,7 @@ mod tests {
             assert!((t.unread)(7).contains('7'), "{l:?}");
             assert!((t.reading_unread)(7).contains('7'), "{l:?}");
             assert!((t.resume_book)("TITLE").contains("TITLE"), "{l:?}");
+            assert!((t.no_comics_add_here)("WHERE").contains("WHERE"), "{l:?}");
             assert!((t.rotate_now)(270).contains("270"), "{l:?}");
             assert!((t.toast_partial_archive)(42).contains("42"), "{l:?}");
             assert!((t.couldnt_open)("x.png").contains("x.png"), "{l:?}");

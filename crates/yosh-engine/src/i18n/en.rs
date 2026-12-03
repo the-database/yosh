@@ -174,6 +174,7 @@ pub static EN: Strings = Strings {
     change_library: "📂 Change library…",
     scanning_library: "Scanning library…",
     no_comics_found: "No comics found here — use “Change library…” to pick your comics folder.",
+    no_comics_add_here: |w| format!("No comics here yet. Copy some into {w}, or use “Open file…”."),
     recently_read: "Recently read",
     reading: "Reading",
     reading_unread: |n| format!("Reading · {n} unread"),

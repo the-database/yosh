@@ -178,6 +178,7 @@ pub static FR: Strings = Strings {
     change_library: "📂 Changer de bibliothèque…",
     scanning_library: "Analyse de la bibliothèque…",
     no_comics_found: "Aucune BD trouvée ici — utilisez « Changer de bibliothèque… » pour choisir votre dossier de BD.",
+    no_comics_add_here: |w| format!("Pas encore de BD ici. Copiez-en dans {w}, ou utilisez « Ouvrir un fichier… »."),
     recently_read: "Lus récemment",
     reading: "En cours",
     reading_unread: |n| format!("En cours · {n} non lus"),

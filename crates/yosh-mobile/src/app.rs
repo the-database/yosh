@@ -886,11 +886,13 @@ impl App {
                         if sections.is_empty() {
                             ui.add_space(40.0);
                             ui.vertical_centered(|ui| {
-                                ui.label(if series_pending {
-                                    tr().scanning_library
+                                if series_pending {
+                                    ui.label(tr().scanning_library);
+                                } else if can_change_library {
+                                    ui.label(tr().no_comics_found);
                                 } else {
-                                    tr().no_comics_found
-                                });
+                                    ui.label((tr().no_comics_add_here)(&lib_root_str));
+                                }
                             });
                         }
                         egui::ScrollArea::vertical().show(ui, |ui| {

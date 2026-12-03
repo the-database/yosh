@@ -178,6 +178,7 @@ pub static ZH_HANS: Strings = Strings {
     change_library: "📂 更改书库…",
     scanning_library: "正在扫描书库…",
     no_comics_found: "此处未找到漫画 — 请使用“更改书库…”选择漫画文件夹。",
+    no_comics_add_here: |w| format!("这里还没有漫画。请将漫画复制到 {w}，或使用“打开文件…”。"),
     recently_read: "最近阅读",
     reading: "阅读中",
     reading_unread: |n| format!("阅读中 · {n} 本未读"),
