@@ -15,6 +15,11 @@
 //! GPU memory ([`yosh_image::aji::is_out_of_memory`]): a second CUDA context and another
 //! copy of the model would need more of it, so that model fails with libaji's message.
 //!
+//! On CUDA without TensorRT (libaji's native kernels alone, `aji_cuda`), a model the native
+//! kernels can't run fails to load ([`is_native_unsupported`]). Under Auto on Windows
+//! ([`AjiUpscaler::with_directml_fallback`]) it runs on DirectML on the same GPU instead, the
+//! same way; otherwise its error says to install TensorRT.
+//!
 //! [`Upscaler::release_gpu`] (the shell calls it while upscaling is idle) closes the
 //! models and the contexts and has libaji (0.24.0+) free the device, which on the
 //! CUDA backends drops the CUDA context TensorRT's runtime would keep until exit;
@@ -67,12 +72,12 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use yosh_image::aji::{Aji, Context, ContextParams, LoadParams, Memory, Model, ModelState, Pixels, PixelsMut, Upscaled};
-pub use yosh_image::aji::{Backend, Device};
+pub use yosh_image::aji::{Backend, Device, is_native_unsupported, library_loads, native_unsupported_reason};
 use yosh_image::tiles::{self, Budget, MemoryUse, Shape};
 
 use super::native::{self, NativeLog, NativeReport, NativeUse};
 use super::rules::{auto_levels, select, SrRule};
-use super::{SrOutcome, Upscaler};
+use super::{SrFallback, SrOutcome, Upscaler};
 use crate::pool::Waker;
 
 /// Serializes opening a context, listing devices and freeing a device across the
@@ -135,6 +140,15 @@ pub fn enum_devices(dir: &Path, backend: Backend) -> Result<Vec<Device>, String>
     let aji = load_aji(dir)?;
     let _gpu = gpu_lock();
     aji.devices(backend)
+}
+
+/// What [`SrFallback::from`] calls the primary backend: "TensorRT-RTX" for a model that fell
+/// back from it, "CUDA" for one the native kernels alone couldn't run.
+fn fallback_from(backend: Backend) -> &'static str {
+    match backend {
+        Backend::TensorRtRtx => "TensorRT-RTX",
+        _ => "CUDA",
+    }
 }
 
 /// Memory measured at a native tile. Keep it for a whole-page promotion so returning
@@ -263,17 +277,28 @@ struct Check {
 }
 
 enum Slot {
-    /// `fell_back`: on the TensorRT fallback context (no fitted engines then).
+    /// `fell_back`: on the fallback context (no fitted engines then).
     Ready { model: Arc<Model>, scale: u32, fell_back: bool, even: Option<EvenTile> },
-    /// `fell_back`: already on the TensorRT fallback context. `path`: the file it
+    /// `fell_back`: already on the fallback context. `path`: the file it
     /// loaded from, for that fallback.
     Building { model: Arc<Model>, fell_back: bool, path: PathBuf, even: Option<EvenTile> },
     Failed,
 }
 
-/// The TensorRT context a TensorRT-RTX upscaler falls back to, opened on first need.
+/// The context a failed model falls back to, opened on first need: TensorRT for a TensorRT-RTX
+/// upscaler, DirectML for one on CUDA's native kernels alone (Auto on Windows).
 struct Fallback {
+    backend: Backend,
     ctx: Mutex<Option<Result<Context, String>>>,
+    /// The device it opened on: the upscaler's (its PCI address), or on DirectML the adapter
+    /// found for it.
+    device_id: Mutex<Option<u64>>,
+}
+
+impl Fallback {
+    fn new(backend: Backend) -> Self {
+        Fallback { backend, ctx: Mutex::new(None), device_id: Mutex::new(None) }
+    }
 }
 
 /// Shared with the build watcher thread.
@@ -293,10 +318,10 @@ pub struct AjiUpscaler {
     backend: Backend,
     /// The device's CUDA compute capability (TensorRT, TensorRT-RTX), for [`lookup_order`].
     compute_capability: Option<(i32, i32)>,
-    /// Present on TensorRT-RTX only.
+    /// TensorRT on TensorRT-RTX; DirectML on TensorRT with [`AjiUpscaler::with_directml_fallback`].
     fallback: Option<Fallback>,
-    /// The first model that fell back to TensorRT, and why ([`Upscaler::fallback`]).
-    fell_back: Mutex<Option<String>>,
+    /// The first model that fell back, and why ([`Upscaler::fallback`]).
+    fell_back: Mutex<Option<SrFallback>>,
     /// Where models are looked up, in order: the add-on's `models/` first (the user's own
     /// models go there), then any folders [`AjiUpscaler::with_model_dirs`] added.
     models_dirs: Vec<PathBuf>,
@@ -355,7 +380,7 @@ impl AjiUpscaler {
         let aji = load_aji(dir)?;
         let native_lines = NativeLines::default();
         let ctx = open_context(&aji, dir, backend, device.id, &native_lines)?;
-        let fallback = (backend == Backend::TensorRtRtx).then(|| Fallback { ctx: Mutex::new(None) });
+        let fallback = (backend == Backend::TensorRtRtx).then(|| Fallback::new(Backend::TensorRt));
         Ok(Self {
             aji,
             dir: dir.to_path_buf(),
@@ -386,6 +411,24 @@ impl AjiUpscaler {
             native: NativeLog::default(),
             native_on: true,
         })
+    }
+
+    /// On CUDA ([`Backend::TensorRt`]) without TensorRT: run a model the native kernels can't
+    /// ([`is_native_unsupported`]) on DirectML on the same GPU instead (Auto on Windows). Without
+    /// it, such a model fails and its error says to install TensorRT. Nothing on other backends.
+    pub fn with_directml_fallback(mut self, on: bool) -> Self {
+        if on && self.backend == Backend::TensorRt {
+            self.fallback = Some(Fallback::new(Backend::DirectMl));
+        }
+        self
+    }
+
+    /// The backend a model's context is: the primary's, or the fallback's (`fell_back`).
+    fn backend_on(&self, fell_back: bool) -> Backend {
+        match &self.fallback {
+            Some(fb) if fell_back => fb.backend,
+            _ => self.backend,
+        }
     }
 
     /// Whether native kernels are on: the shell runs libaji with `AJI_NATIVE=off` when the
@@ -454,16 +497,19 @@ impl AjiUpscaler {
         if primary.is_none() && fallback.is_none() {
             return false;
         }
-        let mut backends = vec![self.backend];
-        if fallback.is_some() {
-            backends.push(Backend::TensorRt);
+        let mut backends = vec![(self.backend, self.device_id)];
+        if fallback.is_some()
+            && let Some(fb) = &self.fallback
+        {
+            let id = fb.device_id.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(self.device_id);
+            backends.push((fb.backend, id));
         }
         let _gpu = gpu_lock();
         // The models are gone, so these were the contexts' last references.
         drop(primary);
         drop(fallback);
-        for b in backends {
-            match self.aji.release_device(b, self.device_id) {
+        for (b, id) in backends {
+            match self.aji.release_device(b, id) {
                 Ok(true) => {}
                 // libaji before 0.24.0: the contexts closed, the CUDA context stays.
                 Ok(false) => eprintln!("yosh: [upscale] this libaji can't free the device; update the add-on"),
@@ -487,7 +533,13 @@ impl AjiUpscaler {
     /// The installed file for a rule's model `name`: the first of [`lookup_order`]
     /// in the models folders (in order), logged when it isn't `name` itself.
     fn resolve(&self, name: &str) -> Option<PathBuf> {
-        let order = lookup_order(name, self.backend, self.compute_capability);
+        self.resolve_on(name, self.backend)
+    }
+
+    /// [`AjiUpscaler::resolve`] for a model loading on `backend` (a fallback's).
+    fn resolve_on(&self, name: &str, backend: Backend) -> Option<PathBuf> {
+        let cc = if backend.is_cuda() { self.compute_capability } else { None };
+        let order = lookup_order(name, backend, cc);
         let (stem, path) = order
             .iter()
             .flat_map(|stem| self.models_dirs.iter().map(move |d| (stem, d.join(format!("{stem}.onnx")))))
@@ -498,7 +550,7 @@ impl AjiUpscaler {
         Some(path)
     }
 
-    /// The model, its scale and whether it fell back to TensorRT, once ready; loads it on first
+    /// The model, its scale and whether it fell back (to TensorRT or DirectML), once ready; loads it on first
     /// use, for pages of `page` (w, h).
     fn model(&self, name: &str, page: Shape) -> Result<Option<(Arc<Model>, u32, bool)>, String> {
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
@@ -508,7 +560,7 @@ impl AjiUpscaler {
                 ModelState::Building => return Ok(None),
                 ModelState::Ready => {
                     let scale = m.info()?.scale;
-                    self.measure(name, &path, &m);
+                    self.measure(name, &path, &m, fell_back);
                     slots.insert(name.to_string(), Slot::Ready { model: m, scale, fell_back, even });
                 }
                 ModelState::Failed => {
@@ -600,7 +652,10 @@ impl AjiUpscaler {
         let said = self.native_said(path);
         let m = match loaded {
             Ok(m) => {
-                self.note_native(ctx, &params, path, said);
+                // DirectML has no native kernels: the fallback noted why CUDA's didn't run it.
+                if self.backend_on(fell_back).is_cuda() {
+                    self.note_native(ctx, &params, path, said);
+                }
                 Arc::new(m)
             }
             Err(e) => {
@@ -614,20 +669,22 @@ impl AjiUpscaler {
             return Ok(None);
         }
         let scale = m.info()?.scale;
-        self.measure(name, path, &m);
+        self.measure(name, path, &m, fell_back);
         slots.insert(name.to_string(), Slot::Ready { model: m.clone(), scale, fell_back, even });
         Ok(Some((m, scale, fell_back)))
     }
 
-    /// Note `name`'s memory use from its ready engine `m` (file `path`), here and in the record
-    /// in the add-on's `cache/`.
-    fn measure(&self, name: &str, path: &Path, m: &Model) {
+    /// Note `name`'s memory use from its ready engine `m` (file `path`; on the fallback context
+    /// with `fell_back`), here and in the record in the add-on's `cache/`, under the backend it
+    /// runs on.
+    fn measure(&self, name: &str, path: &Path, m: &Model, fell_back: bool) {
         let Ok(info) = m.info() else { return };
         let Some(use_) = m.memory().and_then(|mem| MemoryUse::measured(&mem, (info.tile_w, info.tile_h), info.scale)) else {
             return;
         };
         if let Some(file) = path.file_name() {
-            tiles::record_memory(&self.dir.join("cache"), &file.to_string_lossy(), self.backend.label(), &self.device_name, &use_);
+            let label = self.backend_on(fell_back).label();
+            tiles::record_memory(&self.dir.join("cache"), &file.to_string_lossy(), label, &self.device_name, &use_);
         }
         self.memory.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_string(), use_);
     }
@@ -662,9 +719,11 @@ impl AjiUpscaler {
         Budget { mem: ctx.memory(), reserved, area_budget: self.area_budget, use_: use_.unwrap_or_else(MemoryUse::guess) }
     }
 
-    /// `name` failed on the primary backend with `err`: on TensorRT-RTX, retry it
-    /// on TensorRT (opening that context on first need); otherwise, or when it ran
-    /// out of GPU memory, it stays failed.
+    /// `name` failed on the primary backend with `err`. On TensorRT-RTX it's retried on TensorRT
+    /// (opening that context on first need), unless it ran out of GPU memory. On CUDA without
+    /// TensorRT, a model the native kernels can't run ([`is_native_unsupported`]) is retried on
+    /// DirectML with [`AjiUpscaler::with_directml_fallback`], else fails with a hint to install
+    /// TensorRT. Anything else stays failed.
     fn fall_back(
         &self,
         slots: &mut HashMap<String, Slot>,
@@ -672,26 +731,71 @@ impl AjiUpscaler {
         path: &Path,
         err: String,
     ) -> Result<Option<(Arc<Model>, u32, bool)>, String> {
-        let Some(fb) = self.fallback.as_ref().filter(|_| !yosh_image::aji::is_out_of_memory(&err)) else {
+        let native_unsupported = self.backend == Backend::TensorRt && is_native_unsupported(&err);
+        let fb = self.fallback.as_ref().filter(|fb| match fb.backend {
+            Backend::DirectMl => native_unsupported,
+            _ => !yosh_image::aji::is_out_of_memory(&err),
+        });
+        let Some(fb) = fb else {
             slots.insert(name.to_string(), Slot::Failed);
+            if native_unsupported {
+                return Err(format!("{err}. {}", crate::i18n::tr().upscale_model_needs_trt));
+            }
             return Err(err);
         };
-        eprintln!("yosh: [upscale] {} failed for {name} ({err}); using TensorRT", self.backend.label());
+        let (from, to) = (self.backend.display_name(), fb.backend.label());
+        eprintln!("yosh: [upscale] {from} failed for {name} ({err}); using {to}");
         self.fell_back
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get_or_insert_with(|| format!("{name}: {err}"));
+            .get_or_insert_with(|| SrFallback { from: fallback_from(self.backend), to, why: format!("{name}: {err}") });
+        if native_unsupported
+            && self.native_on
+            && let Some(stem) = path.file_stem()
+        {
+            let why = native_unsupported_reason(&err).unwrap_or(&err).to_string();
+            self.native.set(&stem.to_string_lossy(), NativeUse::NotUsed(why));
+        }
         let ctx = {
             let mut c = fb.ctx.lock().unwrap_or_else(|e| e.into_inner());
-            c.get_or_insert_with(|| open_context(&self.aji, &self.dir, Backend::TensorRt, self.device_id, &self.native_lines)).clone()
+            c.get_or_insert_with(|| {
+                let id = self.fallback_device(fb.backend)?;
+                *fb.device_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(id);
+                open_context(&self.aji, &self.dir, fb.backend, id, &self.native_lines)
+            })
+            .clone()
+        };
+        // DirectML orders the precisions differently (no bf16 first)
+        let path = match fb.backend {
+            Backend::DirectMl => self.resolve_on(name, fb.backend).unwrap_or_else(|| path.to_path_buf()),
+            _ => path.to_path_buf(),
         };
         match ctx {
-            Ok(ctx) => self.load(slots, &ctx, name, path, true, None),
+            Ok(ctx) => self.load(slots, &ctx, name, &path, true, None),
             Err(e) => {
                 slots.insert(name.to_string(), Slot::Failed);
-                Err(format!("{err}; TensorRT fallback: {e}"))
+                Err(format!("{err}; {to} fallback: {e}"))
             }
         }
+    }
+
+    /// The device the fallback context opens on: the upscaler's own (CUDA ids are the GPU's PCI
+    /// address), or on DirectML the adapter with that id (normally the same address), else the
+    /// one of the same name, else its first.
+    fn fallback_device(&self, backend: Backend) -> Result<u64, String> {
+        if backend != Backend::DirectMl {
+            return Ok(self.device_id);
+        }
+        let list = {
+            let _gpu = gpu_lock();
+            self.aji.devices(backend)?
+        };
+        let d = list
+            .iter()
+            .find(|d| d.id == self.device_id)
+            .or_else(|| list.iter().find(|d| d.name == self.device_name))
+            .or(list.first());
+        d.map(|d| d.id).ok_or_else(|| "no DirectML device".to_string())
     }
 
     /// The engine a `w`x`h` page of model `name` runs on: its fitted one if that's ready (`Some`
@@ -719,7 +823,7 @@ impl AjiUpscaler {
                 ModelState::Building => Fit::Building { model, bytes, square: sq },
                 ModelState::Ready => {
                     tiles::record_fitted(&cache, &file, self.backend.label(), &self.device_name, shape);
-                    self.measure(name, &path, &model);
+                    self.measure(name, &path, &model, false);
                     eprintln!("yosh: [upscale] {name}: engine fitted to tile {} ready", tiles::label(shape));
                     Fit::Ready { model, last_use: 0, check: sq.map(|square| Check { square, runs: 0, took: 0.0 }) }
                 }
@@ -809,7 +913,7 @@ impl AjiUpscaler {
                             let cache = self.dir.join("cache");
                             tiles::record_fitted(&cache, &file.to_string_lossy(), self.backend.label(), &self.device_name, key.1);
                         }
-                        self.measure(&key.0, path, &m);
+                        self.measure(&key.0, path, &m, false);
                         Fit::Ready { model: m, last_use: 0, check }
                     }
                     ModelState::Failed => {
@@ -1024,7 +1128,7 @@ impl Upscaler for AjiUpscaler {
         *self.rules.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(rules);
     }
 
-    fn fallback(&self) -> Option<String> {
+    fn fallback(&self) -> Option<SrFallback> {
         self.fell_back.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 

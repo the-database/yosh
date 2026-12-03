@@ -350,8 +350,13 @@ struct State {
     // status line the Settings panel shows.
     upscale_rx: Option<std::sync::mpsc::Receiver<addon::Started>>,
     upscale_status: addon::Status,
-    /// TensorRT-RTX couldn't start: why, and the backend running instead.
-    upscale_fallback: Option<(String, &'static str)>,
+    /// What was tried first couldn't start: TensorRT-RTX, or (Auto) CUDA on a GPU that needs
+    /// TensorRT.
+    upscale_fallback: Option<addon::StartFallback>,
+    /// CUDA runs on the native kernels alone (`addon::Running::native_only`).
+    upscale_native_only: Option<bool>,
+    /// The add-on has TensorRT (`cuda::tensorrt_installed`; refreshed by `start_upscaler`).
+    upscale_has_trt: bool,
     /// The custom upscaling profiles (`rules.json`, `profiles.rs`), the profile in
     /// use this session (`Settings::upscale_profile` at start; Shift/Ctrl+1..9
     /// switch it), and whether Shift/Ctrl+0 switched upscaling off.
@@ -378,6 +383,16 @@ struct State {
     addon_new_gpu: bool,
     gpu_check_rx: Option<std::sync::mpsc::Receiver<bool>>,
     aji_loaded: bool,
+    /// The add-on's optional TensorRT (Settings → *Include TensorRT*): yosh can run setup in
+    /// the add-on folder (`addon_setup::runs_setup`), setup left TensorRT out
+    /// (`addon_setup::tensorrt_declined`), both refreshed by `start_upscaler`; TensorRT was
+    /// added beside a libaji that loaded without it (used after a restart); and the NVIDIA GPUs
+    /// (name, compute capability), asked NVML once off-thread.
+    addon_runs_setup: bool,
+    addon_trt_declined: bool,
+    addon_trt_restart: bool,
+    nvidia_gpus: Option<Vec<NvidiaGpu>>,
+    nvidia_rx: Option<std::sync::mpsc::Receiver<Vec<NvidiaGpu>>>,
     /// The shared pack store (`addon_store.rs`, Settings → Storage): where it is (`None`: no
     /// Storage row, i.e. not a store install, or an add-on whose mangajanai has no `store`),
     /// refreshed off-thread on each `start_upscaler`; and a running move / move back / reset,
@@ -844,6 +859,21 @@ fn reveal_in_explorer(path: &std::path::Path) {
     });
 }
 
+/// An NVIDIA GPU: its name and compute capability.
+type NvidiaGpu = (String, (i32, i32));
+
+/// The NVIDIA GPUs NVML finds (name, compute capability), for the add-on's TensorRT choice.
+/// Blocking (loads NVML): call it off the UI thread.
+#[cfg(feature = "sr")]
+fn nvidia_gpus() -> Vec<NvidiaGpu> {
+    yosh_engine::nvml::gpus().into_iter().map(|g| (g.name, (g.major, g.minor))).collect()
+}
+
+#[cfg(not(feature = "sr"))]
+fn nvidia_gpus() -> Vec<NvidiaGpu> {
+    Vec::new()
+}
+
 /// Non-Windows fallback: best-effort open the containing folder (no selection),
 /// so the Linux build stays functional and green.
 #[cfg(not(windows))]
@@ -1186,6 +1216,8 @@ impl ApplicationHandler for App {
             upscale_rx: None,
             upscale_status: addon::Status::Off,
             upscale_fallback: None,
+            upscale_native_only: None,
+            upscale_has_trt: true,
             profiles: Profiles::default(),
             profile: ProfileId::Balanced,
             profile_off: false,
@@ -1200,6 +1232,11 @@ impl ApplicationHandler for App {
             addon_new_gpu: false,
             gpu_check_rx: None,
             aji_loaded: false,
+            addon_runs_setup: true,
+            addon_trt_declined: false,
+            addon_trt_restart: false,
+            nvidia_gpus: None,
+            nvidia_rx: None,
             store_info: None,
             store_rx: None,
             store_job: None,
@@ -1241,10 +1278,11 @@ impl ApplicationHandler for App {
             state.profile = state.default_profile();
             if state.settings.addon_remove_pending {
                 state.remove_addon();
-            } else if state.settings.addon_update_pending
-                && config::addon_dir().is_some_and(|d| addon::installed(&d))
-            {
-                state.begin_addon_install(addon_setup::Mode::Full);
+            } else if let Some(dir) = config::addon_dir().filter(|d| state.settings.addon_update_pending && addon::installed(d)) {
+                // An update unpacks the new release; a TensorRT removal on a current add-on
+                // only runs setup.
+                let mode = if addon_setup::update_available(&dir) { addon_setup::Mode::Full } else { addon_setup::Mode::SetupOnly };
+                state.begin_addon_install(mode);
             } else if let Some(token) = state.settings.addon_store_move_pending.clone()
                 && config::addon_dir().is_some_and(|d| addon::installed(&d))
             {
@@ -1874,6 +1912,7 @@ impl State {
         self.upscale_rx = None;
         self.upscale_status = addon::Status::Off;
         self.upscale_fallback = None;
+        self.upscale_native_only = None;
         let dir = config::addon_dir();
         self.addon_installed = dir.as_deref().is_some_and(addon::installed);
         self.addon_needs_install = !self.addon_installed || dir.as_deref().is_some_and(addon_setup::incomplete);
@@ -1884,6 +1923,32 @@ impl State {
         };
         self.addon_new_gpu = false;
         self.gpu_check_rx = None;
+        // The add-on's optional TensorRT: what setup recorded wins over the setting unless a
+        // change to it waits for the next start, or an install is changing it now.
+        self.addon_runs_setup = dir.as_deref().is_some_and(addon_setup::runs_setup);
+        self.addon_trt_declined = self.addon_installed && dir.as_deref().is_some_and(addon_setup::tensorrt_declined);
+        // TensorRT added beside a loaded libaji isn't used until a restart (libaji never retries
+        // a backend load), so until then CUDA still has only the native kernels.
+        self.upscale_has_trt = !self.addon_trt_restart
+            && dir.as_deref().is_none_or(|d| !self.addon_installed || crate::cuda::tensorrt_installed(d));
+        if self.addon_installed
+            && self.addon_runs_setup
+            && self.addon_job.is_none()
+            && !self.settings.addon_update_pending
+            && self.settings.addon_tensorrt == self.addon_trt_declined
+        {
+            self.settings.addon_tensorrt = !self.addon_trt_declined;
+            config::save(&self.settings);
+        }
+        if self.nvidia_gpus.is_none() && self.nvidia_rx.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wake = frame_waker(&self.window);
+            std::thread::spawn(move || {
+                let _ = tx.send(nvidia_gpus());
+                wake();
+            });
+            self.nvidia_rx = Some(rx);
+        }
         if let Some(d) = dir.clone().filter(|_| self.addon_installed && self.addon_job.is_none()) {
             let (tx, rx) = std::sync::mpsc::channel();
             let wake = frame_waker(&self.window);
@@ -1927,7 +1992,9 @@ impl State {
             self.profile = self.default_profile();
         }
         let rules = self.profile_rules(&dir);
-        addon::set_native_kernels(self.settings.upscale_native);
+        // Without TensorRT the native kernels are all CUDA has: AJI_NATIVE=off would fail
+        // every model.
+        addon::set_native_kernels(self.settings.upscale_native || !self.upscale_has_trt);
         self.upscale_rx =
             Some(addon::start(dir, self.settings.upscale_choice(), rules, frame_waker(&self.window)));
     }
@@ -2047,7 +2114,16 @@ impl State {
         let Some(dir) = config::addon_dir() else {
             return;
         };
-        if self.settings.addon_update_pending {
+        // Where TensorRT can't be left out (Linux without an RTX 30 or newer), setup gets it
+        // whatever the setting says: it would refuse `--no-tensorrt` there.
+        let required = self.nvidia_gpus.as_deref().is_some_and(|g| crate::cuda::tensorrt_need(g, cfg!(windows)).required);
+        let mut tensorrt = self.settings.addon_tensorrt || required;
+        // Taking TensorRT out deletes files libaji may have loaded: then this run (*Install for
+        // this GPU*) keeps it, and the removal still waits for the next start.
+        let removal_waits = !tensorrt && self.aji_loaded && self.addon_installed && !self.addon_trt_declined;
+        if removal_waits {
+            tensorrt = true;
+        } else if self.settings.addon_update_pending {
             self.settings.addon_update_pending = false;
             config::save(&self.settings);
         }
@@ -2055,11 +2131,73 @@ impl State {
         self.upscale_rx = None;
         self.upscale_status = addon::Status::Off;
         self.upscale_fallback = None;
+        self.upscale_native_only = None;
         self.addon_error = None;
         self.addon_progress = Some(addon_setup::Progress::Starting);
         self.addon_new_gpu = false;
         self.gpu_check_rx = None;
-        self.addon_job = Some(addon_setup::start(dir, mode, frame_waker(&self.window)));
+        self.addon_job = Some(addon_setup::start(dir, mode, tensorrt, frame_waker(&self.window)));
+    }
+
+    /// *Include TensorRT* ticked or cleared (Settings → AI upscaling). Before an install it's what
+    /// the install asks for. On an installed add-on setup applies it: adding only adds files,
+    /// so it runs now even beside a loaded libaji (which then uses TensorRT after a restart);
+    /// removing deletes files libaji may have loaded, so then it waits for the next start, as an
+    /// update does. An add-on from before the choice needs the update (a full install) first.
+    fn set_addon_tensorrt(&mut self, on: bool) {
+        self.settings.addon_tensorrt = on;
+        config::save(&self.settings);
+        if !self.addon_installed || self.addon_needs_install || !self.addon_runs_setup {
+            return;
+        }
+        if self.addon_job.is_some() || self.store_job.is_some() {
+            return;
+        }
+        // The installed mangajanai has the choice unless an update is due.
+        let current = !self.addon_update;
+        if on == !self.addon_trt_declined && current {
+            // Back to what's installed: a removal waiting for the next start is off.
+            if self.settings.addon_update_pending {
+                self.settings.addon_update_pending = false;
+                config::save(&self.settings);
+            }
+        } else if on && current {
+            self.addon_trt_restart = self.aji_loaded;
+            self.begin_addon_install(addon_setup::Mode::SetupOnly);
+        } else if self.aji_loaded {
+            self.settings.addon_update_pending = true;
+            config::save(&self.settings);
+        } else {
+            self.begin_addon_install(if current { addon_setup::Mode::SetupOnly } else { addon_setup::Mode::Full });
+        }
+    }
+
+    /// Settings' *Include TensorRT* row: hidden until NVML has said which NVIDIA GPUs are here,
+    /// and without one TensorRT could run on (unless TensorRT was left out: it can be added
+    /// back); hidden for an add-on put together by hand.
+    fn addon_trt_view(&self, t: &yosh_engine::i18n::Strings) -> Option<ui::AddonTrtView> {
+        if !self.addon_runs_setup {
+            return None;
+        }
+        let need = crate::cuda::tensorrt_need(self.nvidia_gpus.as_deref()?, cfg!(windows));
+        let on = self.settings.addon_tensorrt;
+        if !need.nvidia && on && !self.addon_trt_declined {
+            return None;
+        }
+        let mut notes = Vec::new();
+        if need.required {
+            notes.push((t.addon_trt_required)(&need.needs));
+        } else if !on && cfg!(windows) && !need.needs.is_empty() {
+            notes.push((t.addon_trt_needed)(&need.needs));
+        }
+        if self.settings.addon_update_pending && !self.addon_update && !on && !self.addon_trt_declined {
+            notes.push(t.addon_trt_remove_restart.to_string());
+        }
+        if self.addon_trt_restart && on {
+            notes.push(t.addon_trt_restart.to_string());
+        }
+        let idle = self.addon_job.is_none() && self.store_job.is_none() && !self.settings.addon_remove_pending;
+        Some(ui::AddonTrtView { on: on || need.required, enabled: idle && !need.required, notes })
     }
 
     /// Move the shared pack store, move it back or reset it (Settings → Storage) in the
@@ -2076,6 +2214,7 @@ impl State {
         self.upscale_rx = None;
         self.upscale_status = addon::Status::Off;
         self.upscale_fallback = None;
+        self.upscale_native_only = None;
         self.store_rx = None;
         self.store_error = None;
         self.store_progress = None;
@@ -3224,6 +3363,16 @@ impl State {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
         }
+        if let Some(rx) = self.nvidia_rx.take() {
+            match rx.try_recv() {
+                Ok(gpus) => {
+                    self.nvidia_gpus = Some(gpus);
+                    changed = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => self.nvidia_rx = Some(rx),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.nvidia_gpus = Some(Vec::new()),
+            }
+        }
         if let Some(rx) = self.gpu_check_rx.take() {
             match rx.try_recv() {
                 Ok(lacks) => {
@@ -3327,6 +3476,7 @@ impl State {
                     self.apply_profile_rules();
                     self.upscale_status = addon::Status::Ready(run.device);
                     self.upscale_fallback = run.fallback;
+                    self.upscale_native_only = run.native_only;
                     changed = true;
                 }
                 Ok(Err(e)) => {
@@ -3747,8 +3897,15 @@ impl State {
         );
         self.ui.upscale = self.settings.upscale;
         self.ui.addon_present = self.addon_installed && !self.addon_needs_install;
-        self.ui.upscale_backend = self.settings.upscale_choice();
+        self.ui.upscale_choice = self.settings.upscale_choice();
         self.ui.upscale_native = self.settings.upscale_native;
+        self.ui.upscale_has_trt = self.upscale_has_trt;
+        self.ui.upscale_native_only = match (&self.upscale_status, self.upscale_native_only) {
+            (addon::Status::Ready(_), Some(true)) => t.upscale_native_only_dml.to_string(),
+            (addon::Status::Ready(_), Some(false)) => t.upscale_native_only.to_string(),
+            _ => String::new(),
+        };
+        self.ui.addon_trt = self.addon_trt_view(t);
         // Whether the models run on libaji's native GPU kernels: on the status line (each
         // model on its hover, the ones that don't and why under it) and the AI chip.
         let native = match &self.upscale_status {
@@ -3784,7 +3941,8 @@ impl State {
                 Progress::Unpack { frac } => (t.addon_unpacking, frac),
             };
             ui::AddonView::Running { text: text.to_string(), frac }
-        } else if self.settings.addon_update_pending {
+        } else if self.settings.addon_update_pending && self.addon_update {
+            // (pending without an update: a TensorRT removal, said under its checkbox)
             ui::AddonView::Pending
         } else if self.addon_needs_install {
             ui::AddonView::Install
@@ -3826,13 +3984,18 @@ impl State {
         // A TensorRT-RTX fallback, at start or for a model since: shown under the
         // status and on the AI chip, so it isn't only a log line.
         self.ui.upscale_notice = match &self.upscale_status {
-            addon::Status::Ready(_) => self
-                .upscale_fallback
-                .clone()
-                // A model always falls back to TensorRT.
-                .or_else(|| self.reader.upscaler.as_ref().and_then(|u| u.fallback()).map(|why| (why, "TensorRT")))
-                .map(|(why, backend)| (t.upscale_fallback)(&why, backend))
-                .unwrap_or_default(),
+            addon::Status::Ready(_) => match &self.upscale_fallback {
+                Some(addon::StartFallback::Failed { from, why, to }) => (t.upscale_fallback)(from, why, to),
+                Some(addon::StartFallback::NeedsTensorRt(gpus)) => (t.upscale_dml_needs_trt)(gpus),
+                // A model since: TensorRT-RTX to TensorRT, or CUDA to DirectML.
+                None => self
+                    .reader
+                    .upscaler
+                    .as_ref()
+                    .and_then(|u| u.fallback())
+                    .map(|f| (t.upscale_fallback)(f.from, &f.why, f.to))
+                    .unwrap_or_default(),
+            },
             _ => String::new(),
         };
         // Lets the chrome tell "nothing open" (→ onboarding panel) apart from the
@@ -4311,6 +4474,10 @@ impl State {
             self.settings.set_upscale_choice(b);
             config::save(&self.settings);
             self.start_upscaler();
+            ui_acted = true;
+        }
+        if let Some(on) = self.ui.req_set_addon_tensorrt.take() {
+            self.set_addon_tensorrt(on);
             ui_acted = true;
         }
         if let Some(on) = self.ui.req_set_upscale_native.take() {

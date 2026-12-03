@@ -237,9 +237,28 @@ pub struct Strings {
     pub upscale_ready: fn(&str) -> String,
     /// "Unavailable: {error}".
     pub upscale_error: fn(&str) -> String,
-    /// "TensorRT-RTX failed ({why}); using {backend} instead" (TensorRT, or
-    /// DirectML when Auto tried TensorRT-RTX and TensorRT didn't start either).
-    pub upscale_fallback: fn(&str, &str) -> String,
+    /// "{from} failed ({why}); using {to} instead": TensorRT-RTX to TensorRT (or to DirectML
+    /// when Auto tried TensorRT-RTX and CUDA didn't start either), or CUDA to DirectML for a
+    /// model the native kernels can't run without TensorRT.
+    pub upscale_fallback: fn(&str, &str, &str) -> String,
+    /// CUDA can't start: "{gpu}: CUDA needs TensorRT on this GPU. Turn on “Include TensorRT”…"
+    /// (an RTX 20 / GTX 16 series GPU without TensorRT).
+    pub upscale_needs_trt: fn(&str) -> String,
+    /// Auto went on to DirectML for that reason (Windows): "Using DirectML: {gpu} needs…".
+    pub upscale_dml_needs_trt: fn(&str) -> String,
+    /// CUDA can't start: "{gpu} is too old for CUDA (it needs an RTX 20 / GTX 16 series or newer)."
+    pub upscale_too_old: fn(&str) -> String,
+    /// Under the status while CUDA runs on the native kernels alone (no TensorRT): models they
+    /// can't run fail, or (Auto on Windows) run on DirectML.
+    pub upscale_native_only: &'static str,
+    pub upscale_native_only_dml: &'static str,
+    /// Added to a model's load error when the native kernels can't run it without TensorRT.
+    pub upscale_model_needs_trt: &'static str,
+    /// The native kernels switch's hover while it's disabled (no TensorRT).
+    pub upscale_native_needs_trt: &'static str,
+    /// The engine fallback row under CUDA (Windows: Auto / TensorRT / TensorRT-RTX), and its hover.
+    pub upscale_engine_fallback: &'static str,
+    pub upscale_engine_fallback_hint: &'static str,
     /// Whether the models run on libaji's native GPU kernels, after the backend in the status
     /// line ("Ready · {device} · native kernels"): all of them, `k` of `n` models, none, or
     /// the setting is off.
@@ -279,6 +298,19 @@ pub struct Strings {
     pub addon_remove_confirm: fn(f32) -> String,
     pub addon_remove_yes: &'static str,
     pub addon_remove_restart: &'static str,
+    /// The add-on's optional TensorRT (`mangajanai setup --tensorrt` / `--no-tensorrt`): the
+    /// checkbox, its hover, and the lines under it.
+    pub addon_trt: &'static str,
+    pub addon_trt_hint: &'static str,
+    /// Unchecked on Windows with an RTX 20 / GTX 16 series GPU: "{gpu} needs TensorRT for CUDA;
+    /// without it, it upscales on DirectML."
+    pub addon_trt_needed: fn(&str) -> String,
+    /// Linux with only RTX 20 / GTX 16 series GPUs, where it can't be left out.
+    pub addon_trt_required: fn(&str) -> String,
+    /// Unchecked while the add-on is loaded: TensorRT goes at the next start.
+    pub addon_trt_remove_restart: &'static str,
+    /// Checked while libaji is loaded without TensorRT: it's used after a restart.
+    pub addon_trt_restart: &'static str,
     /// Settings → AI upscaling → Storage, shown when the add-on's files are in the shared pack
     /// store (MangaJaNaiCLI `store`): the heading and the line under it.
     pub storage: &'static str,
@@ -748,6 +780,16 @@ mod tests {
             assert!(p.contains("1.2") && p.contains("4.2"), "{l:?}");
             assert!((t.storage_failed)("ERR").contains("ERR"), "{l:?}");
             assert!((t.upscale_store_missing)("D:/GONE").contains("D:/GONE"), "{l:?}");
+            // CUDA and the add-on's optional TensorRT name the backends and the GPU.
+            let f = (t.upscale_fallback)("FROM", "WHY", "TO");
+            assert!(f.contains("FROM") && f.contains("WHY") && f.contains("TO"), "{l:?}");
+            for g in [t.upscale_needs_trt, t.upscale_dml_needs_trt, t.upscale_too_old, t.addon_trt_needed, t.addon_trt_required] {
+                assert!(g("GPU NAME").contains("GPU NAME"), "{l:?}");
+            }
+            // The hints name the checkbox that installs TensorRT, as it's labelled.
+            for h in [t.upscale_native_only, t.upscale_native_only_dml, t.upscale_model_needs_trt, &(t.upscale_needs_trt)("G")] {
+                assert!(h.contains(t.addon_trt), "{l:?}: {h}");
+            }
             // Same help shape as English, so no section silently goes missing.
             assert_eq!(t.help_sections.len(), en::EN.help_sections.len(), "{l:?}");
         }

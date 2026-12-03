@@ -9,6 +9,13 @@
 //! what changed. `yosh-addon.json` records the release yosh installed: a newer pin here offers an
 //! update. An add-on put together by hand has no record and is left alone.
 //!
+//! TensorRT (its runtime, GPU files and TensorRT-RTX, a few GB) is an optional part of the add-on,
+//! on by default (`Settings::addon_tensorrt`, Settings → AI upscaling → *Include TensorRT*): setup
+//! runs with `--tensorrt` or `--no-tensorrt` (MangaJaNaiCLI v0.10.0+, which remembers the choice
+//! in `setup.json` as `declined_tensorrt` and removes TensorRT when it's left out). Without it,
+//! CUDA runs on libaji's native kernels alone (RTX 30 series and newer); an RTX 20 / GTX 16 series
+//! GPU then upscales on DirectML on Windows, and on Linux setup refuses to leave it out there.
+//!
 //! An installed (not portable) yosh runs setup in **store mode** (`--store --app-id yosh-addon
 //! --app-path <the add-on's mangajanai>`), when the add-on's mangajanai knows it: TensorRT, its GPU
 //! files, TensorRT-RTX and the models then go into the per-user pack store that MangaJaNaiCLI and
@@ -189,22 +196,61 @@ pub(crate) fn program(dir: &Path) -> Command {
     cmd
 }
 
-/// Whether the add-on's mangajanai has store mode (`setup --store`, MangaJaNaiCLI after v0.3.1).
-fn supports_store(dir: &Path) -> bool {
+/// What the add-on's mangajanai can do, from its `--help`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Features {
+    /// Store mode (`setup --store`, MangaJaNaiCLI after v0.3.1).
+    pub store: bool,
+    /// `setup --tensorrt` / `--no-tensorrt` (MangaJaNaiCLI v0.10.0).
+    pub tensorrt_choice: bool,
+}
+
+impl Features {
+    fn from_help(help: &str) -> Self {
+        Features { store: help.contains("--app-id"), tensorrt_choice: help.contains("--no-tensorrt") }
+    }
+}
+
+/// What the add-on's mangajanai in `dir` can do (none of it when it doesn't run). Blocking: it
+/// runs the program.
+pub(crate) fn features(dir: &Path) -> Features {
     program(dir)
         .arg("--help")
         .stderr(Stdio::null())
         .output()
-        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--app-id"))
+        .map(|o| Features::from_help(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default()
+}
+
+/// Whether setup left TensorRT out of the add-on in `dir` (`setup --no-tensorrt`: its
+/// `setup.json` says `declined_tensorrt`). False without a `setup.json`, or from a mangajanai that
+/// has no such choice.
+pub fn tensorrt_declined(dir: &Path) -> bool {
+    std::fs::read(dir.join("setup.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+        .is_some_and(|j| j.get("declined_tensorrt").and_then(|v| v.as_bool()) == Some(true))
+}
+
+/// Whether yosh can run setup in `dir`: the add-on is a mangajanai install (not put together by
+/// hand), or not installed yet.
+pub fn runs_setup(dir: &Path) -> bool {
+    dir.join(PROGRAM).is_file() || !crate::addon::installed(dir)
 }
 
 /// The arguments for `mangajanai setup` in `dir`: store mode for an installed yosh whose
-/// add-on supports it, the add-on's own folder otherwise. `YOSH_ADDON_MIRROR` adds `--mirror`
+/// add-on supports it, the add-on's own folder otherwise. `tensorrt`: `--tensorrt` (Some(true))
+/// or `--no-tensorrt`, for a mangajanai that has the choice. `YOSH_ADDON_MIRROR` adds `--mirror`
 /// (local archives, for testing before a release is published).
-fn setup_args(dir: &Path, portable: bool, store_ok: bool) -> Vec<std::ffi::OsString> {
+fn setup_args(dir: &Path, portable: bool, store_ok: bool, tensorrt: Option<bool>) -> Vec<std::ffi::OsString> {
     let mut a: Vec<std::ffi::OsString> = ["setup", "--progress", "lines"].iter().map(Into::into).collect();
     if !portable && store_ok {
         a.extend(["--store".into(), "--app-id".into(), STORE_APP_ID.into(), "--app-path".into(), dir.join(PROGRAM).into()]);
+    }
+    match tensorrt {
+        Some(true) => a.push("--tensorrt".into()),
+        Some(false) => a.push("--no-tensorrt".into()),
+        None => {}
     }
     if let Some(m) = std::env::var_os("YOSH_ADDON_MIRROR") {
         a.extend(["--mirror".into(), m]);
@@ -255,12 +301,15 @@ pub enum Mode {
     Full,
     /// Run the installed mangajanai's setup only: fetch what this machine's GPUs are missing.
     /// It only adds files (the ones already installed are skipped), so it can run while libaji
-    /// is loaded.
+    /// is loaded; but `--no-tensorrt` on an add-on with TensorRT deletes it, which the app only
+    /// asks for before libaji loads.
     SetupOnly,
 }
 
-/// Install (or update) the add-on into `dir` on a background thread.
-pub fn start(dir: PathBuf, mode: Mode, wake: Waker) -> Job {
+/// Install (or update) the add-on into `dir` on a background thread. `tensorrt`: whether the
+/// add-on includes TensorRT (`--tensorrt` / `--no-tensorrt`; ignored by a mangajanai without the
+/// choice).
+pub fn start(dir: PathBuf, mode: Mode, tensorrt: bool, wake: Waker) -> Job {
     let (tx, rx) = std::sync::mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let child = Arc::new(Mutex::new(None));
@@ -271,7 +320,7 @@ pub fn start(dir: PathBuf, mode: Mode, wake: Waker) -> Job {
             wake();
         };
         send(Event::Progress(Progress::Starting));
-        let ev = match install(&dir, mode, &cancel, &child, &tx, &wake) {
+        let ev = match install(&dir, mode, tensorrt, &cancel, &child, &tx, &wake) {
             Ok(()) => Event::Done,
             Err(_) if cancel.load(Ordering::Relaxed) => Event::Cancelled,
             Err(e) => Event::Failed(e),
@@ -290,6 +339,7 @@ pub fn start(dir: PathBuf, mode: Mode, wake: Waker) -> Job {
 fn install(
     dir: &Path,
     mode: Mode,
+    tensorrt: bool,
     cancel: &AtomicBool,
     child: &Mutex<Option<Child>>,
     tx: &Sender<Event>,
@@ -302,7 +352,7 @@ fn install(
     if mode == Mode::Full {
         unpack_release(dir, cancel, &progress)?;
     }
-    run_setup(dir, mode, cancel, child, &progress)?;
+    run_setup(dir, mode, tensorrt, cancel, child, &progress)?;
     // Setup-only ran the installed program, so the record keeps its release.
     let cli = match mode {
         Mode::SetupOnly => read_record(dir).map(|r| r.cli),
@@ -351,6 +401,7 @@ fn unpack_release(dir: &Path, cancel: &AtomicBool, progress: &dyn Fn(Progress)) 
 fn run_setup(
     dir: &Path,
     mode: Mode,
+    tensorrt: bool,
     cancel: &AtomicBool,
     child: &Mutex<Option<Child>>,
     progress: &dyn Fn(Progress),
@@ -359,8 +410,10 @@ fn run_setup(
     // Moving a private add-on into the store removes its own runtime files, so that happens only
     // in a full install or update (before libaji loads), never in a setup-only run beside a
     // loaded libaji; a store install stays one either way.
-    let store_ok = supports_store(dir) && (mode == Mode::Full || store_install(dir));
-    cmd.args(setup_args(dir, crate::config::portable(), store_ok)).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let f = features(dir);
+    let store_ok = f.store && (mode == Mode::Full || store_install(dir));
+    let tensorrt = f.tensorrt_choice.then_some(tensorrt);
+    cmd.args(setup_args(dir, crate::config::portable(), store_ok, tensorrt)).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut c = cmd.spawn().map_err(|e| format!("{PROGRAM}: {e}"))?;
     let stdout = c.stdout.take();
     let stderr = c.stderr.take();
@@ -647,14 +700,60 @@ mod tests {
         let s = |v: Vec<std::ffi::OsString>| v.into_iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
         let plain = ["setup", "--progress", "lines"];
         if std::env::var_os("YOSH_ADDON_MIRROR").is_none() {
-            assert_eq!(s(setup_args(dir, true, true)), plain, "portable: private");
-            assert_eq!(s(setup_args(dir, false, false)), plain, "a mangajanai without --store: private");
-            let store = s(setup_args(dir, false, true));
+            assert_eq!(s(setup_args(dir, true, true, None)), plain, "portable: private");
+            assert_eq!(s(setup_args(dir, false, false, None)), plain, "a mangajanai without --store: private");
+            let store = s(setup_args(dir, false, true, None));
             assert_eq!(&store[..3], plain);
             assert_eq!(&store[3..6], ["--store", "--app-id", "yosh-addon"]);
             assert_eq!(store[6], "--app-path");
             assert_eq!(Path::new(&store[7]), dir.join(PROGRAM), "the ref lives as long as the add-on's program");
         }
+    }
+
+    #[test]
+    fn setup_args_pass_the_tensorrt_choice() {
+        if std::env::var_os("YOSH_ADDON_MIRROR").is_some() {
+            return;
+        }
+        let dir = Path::new("addon");
+        let s = |v: Vec<std::ffi::OsString>| v.into_iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(s(setup_args(dir, true, false, Some(true))), ["setup", "--progress", "lines", "--tensorrt"]);
+        assert_eq!(s(setup_args(dir, true, false, Some(false))), ["setup", "--progress", "lines", "--no-tensorrt"]);
+        // with store mode, after its arguments
+        let store = s(setup_args(dir, false, true, Some(false)));
+        assert_eq!(store[3], "--store");
+        assert_eq!(store.last().map(String::as_str), Some("--no-tensorrt"));
+    }
+
+    #[test]
+    fn features_come_from_the_help_text() {
+        // MangaJaNaiCLI v0.10.0's setup lines
+        let help = "  mangajanai setup [--no-models] [--check]\n  --no-tensorrt: leave TensorRT out\n  --store --app-id ID --app-path EXE";
+        assert_eq!(Features::from_help(help), Features { store: true, tensorrt_choice: true });
+        // v0.9.x: store mode, no TensorRT choice (an Update brings it)
+        assert_eq!(Features::from_help("--store --app-id ID"), Features { store: true, tensorrt_choice: false });
+        assert_eq!(Features::from_help(""), Features::default());
+    }
+
+    #[test]
+    fn the_declined_state_comes_from_setup_json() {
+        let dir = std::env::temp_dir().join(format!("yosh-addon-declined-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!tensorrt_declined(&dir), "no setup.json");
+        std::fs::write(dir.join("setup.json"), br#"{"components":{}}"#).unwrap();
+        assert!(!tensorrt_declined(&dir), "a mangajanai without the choice, or TensorRT selected");
+        std::fs::write(dir.join("setup.json"), br#"{"components":{},"declined_tensorrt":true}"#).unwrap();
+        assert!(tensorrt_declined(&dir));
+        std::fs::write(dir.join("setup.json"), b"not json").unwrap();
+        assert!(!tensorrt_declined(&dir));
+        // a hand-made add-on (libaji, no mangajanai) runs no setup; an empty folder does
+        assert!(runs_setup(&dir));
+        std::fs::write(dir.join(if cfg!(windows) { "aji.dll" } else { "libaji.so" }), b"x").unwrap();
+        assert!(!runs_setup(&dir));
+        std::fs::write(dir.join(PROGRAM), b"x").unwrap();
+        assert!(runs_setup(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -710,14 +809,18 @@ mod tests {
         let out = std::env::temp_dir().join(format!("yosh-addon-unpack-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
+        // libaji and its backends ship in the archive (the native CUDA kernels too, libaji
+        // v0.35.1+); TensorRT's runtime doesn't: setup fetches it, unless it's left out.
         unpack_tar_zst(&src.join("mangajanai-linux-x64.tar.zst"), &out).unwrap();
-        for f in ["mangajanai", "libaji.so", "libaji_trt.so"] {
+        for f in ["mangajanai", "libaji.so", "libaji_trt.so", "libaji_cuda.so"] {
             assert!(out.join(f).is_file(), "{f}");
         }
+        assert!(!out.join(crate::cuda::NVINFER_LIB).exists());
         unpack_zip(&src.join("mangajanai-windows-x64.zip"), &out).unwrap();
-        for f in ["mangajanai.exe", "aji.dll", "aji_trt.dll", "aji_dml.dll", "vcruntime140.dll"] {
+        for f in ["mangajanai.exe", "aji.dll", "aji_trt.dll", "aji_cuda.dll", "aji_dml.dll", "vcruntime140.dll"] {
             assert!(out.join(f).is_file(), "{f}");
         }
+        assert!(!out.join(crate::cuda::NVINFER_LIB).exists());
         let _ = std::fs::remove_dir_all(&out);
     }
 }
@@ -730,7 +833,9 @@ mod tests {
 #[ignore]
 fn install_end_to_end() {
     let dir = PathBuf::from(std::env::var_os("YOSH_TEST_ADDON_DIR").expect("YOSH_TEST_ADDON_DIR"));
-    let job = start(dir.clone(), Mode::Full, Arc::new(|| {}));
+    // YOSH_TEST_NO_TENSORRT=1 installs without TensorRT (`--no-tensorrt`)
+    let tensorrt = std::env::var_os("YOSH_TEST_NO_TENSORRT").is_none();
+    let job = start(dir.clone(), Mode::Full, tensorrt, Arc::new(|| {}));
     let mut last = String::new();
     loop {
         match job.rx.recv().expect("install thread") {
@@ -752,6 +857,8 @@ fn install_end_to_end() {
     }
     assert_eq!(installed_release(&dir).as_deref(), Some(CLI_VERSION));
     assert!(!incomplete(&dir) && crate::addon::installed(&dir));
+    assert_eq!(tensorrt_declined(&dir), !tensorrt);
+    assert!(crate::cuda::native_available(&dir), "the native CUDA kernels ship with libaji");
 }
 
 /// After `install_end_to_end` in store mode (an installed yosh, AJI_RUNTIME_STORE pointing at a
@@ -774,7 +881,7 @@ fn store_addon_end_to_end() {
             assert!(crate::profiles::model_installed(&dirs, m), "{m} not found");
         }
     }
-    let rx = crate::addon::start(dir.clone(), crate::config::UpscaleBackend::Auto, rules, Arc::new(|| {}));
+    let rx = crate::addon::start(dir.clone(), crate::config::UpscaleChoice::default(), rules, Arc::new(|| {}));
     match rx.recv().expect("upscaler thread") {
         Ok(r) => eprintln!("upscaler running on {}", r.device),
         Err(e) => panic!("upscaler: {e}"),
@@ -808,7 +915,7 @@ fn setup_for_gpus_end_to_end() {
     let dir = PathBuf::from(std::env::var_os("YOSH_TEST_ADDON_DIR").expect("YOSH_TEST_ADDON_DIR"));
     assert!(needs_setup_for_gpus(&dir), "the record should look like another GPU's");
     let before = installed_release(&dir);
-    let job = start(dir.clone(), Mode::SetupOnly, Arc::new(|| {}));
+    let job = start(dir.clone(), Mode::SetupOnly, !tensorrt_declined(&dir), Arc::new(|| {}));
     loop {
         match job.rx.recv().expect("install thread") {
             Event::Progress(p) => eprintln!("{p:?}"),

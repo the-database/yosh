@@ -62,8 +62,11 @@ until you install it from ⚙ Settings → AI upscaling → *Install the add-on*
 [MangaJaNaiCLI](https://github.com/the-database/MangaJaNaiCLI), which fetches the runtime for your GPU
 and the models (about 1 GB with an NVIDIA GPU).
 
-- **GPUs:** NVIDIA (TensorRT, plus TensorRT-RTX on Windows), and AMD or Intel through DirectML on
-  Windows. On Linux, NVIDIA only. Not on Android.
+- **GPUs:** NVIDIA through CUDA (TensorRT-RTX can be picked on Windows), and AMD or Intel through
+  DirectML on Windows. On Linux, NVIDIA only. Not on Android.
+- **TensorRT is optional:** untick *Include TensorRT* to leave it out. An RTX 30 series or newer
+  runs CUDA without it, but a model its native kernels can't run then needs TensorRT (on Windows,
+  Auto runs that model on DirectML). An RTX 20 / GTX 16 series needs TensorRT for CUDA.
 - **Profiles:** `Shift`+`1` `2` `3` pick the built-in Quality, Balanced (the default) or Performance
   profiles. `Ctrl`+`1`…`9` are your own, set up in Settings → AI upscaling → *Edit profiles*: which
   model upscales gray or colour pages at which source height and scale, and whether gray pages get

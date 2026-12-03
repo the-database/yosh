@@ -80,10 +80,9 @@ impl PerfPref {
     }
 }
 
-/// Inference backend for the AI-upscaling add-on. `Auto` = TensorRT, falling back
-/// to DirectML on Windows (any DirectX 12 GPU, no engine builds); on Windows it
-/// tries TensorRT-RTX first when the add-on has it and the GPU is a GeForce RTX 20 /
-/// GTX 16 series or newer (see `addon::candidates`).
+/// Inference backend for the AI-upscaling add-on: Auto, CUDA or DirectML. `Auto` = CUDA on an
+/// NVIDIA GPU it runs on, else DirectML on Windows (any DirectX 12 GPU, no engine builds); off
+/// Windows, CUDA (see `addon::candidates`).
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default, Debug)]
 #[serde(rename_all = "lowercase")]
 pub enum UpscaleBackend {
@@ -91,16 +90,62 @@ pub enum UpscaleBackend {
     Auto,
     #[serde(rename = "directml")]
     DirectMl,
-    #[serde(rename = "tensorrt")]
+    /// CUDA: libaji's native CUDA kernels for the models they run, TensorRT (or TensorRT-RTX)
+    /// engines for the rest ([`CudaFallback`]). Stored as `tensorrt`, the token builds from before
+    /// CUDA know (they run TensorRT on it): an older yosh fails the whole state.json parse on an
+    /// unknown token, which would reset every setting, position and recent.
+    #[serde(rename = "tensorrt", alias = "cuda")]
+    Cuda,
+}
+
+/// The engines CUDA builds for the models its native kernels can't run (Settings → AI upscaling,
+/// the Engine fallback row under CUDA; Windows only, Linux has TensorRT alone), as MangaJaNai GUI
+/// has them. `Auto` = TensorRT-RTX where the add-on has it and it suits the GPU, else TensorRT;
+/// `TensorRtRtx` falls back to TensorRT when it can't start, and per model.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum CudaFallback {
+    #[default]
+    Auto,
     TensorRt,
-    /// TensorRT for RTX (Windows; any GPU it supports), falling back to TensorRT. Never
-    /// stored under its own token: [`Settings`] keeps it as `tensorrt` plus
-    /// `upscale_tensorrt_rtx` (see [`Settings::set_upscale_choice`]), because an
-    /// older yosh fails the whole state.json parse on an unknown token, and that
-    /// resets every setting, position and recent. Serialized directly it degrades
-    /// to `tensorrt`; it never deserializes.
-    #[serde(rename(serialize = "tensorrt"), skip_deserializing)]
     TensorRtRtx,
+}
+
+impl CudaFallback {
+    /// The token `upscale_cuda_fallback` stores.
+    pub fn token(self) -> &'static str {
+        match self {
+            CudaFallback::Auto => "auto",
+            CudaFallback::TensorRt => "tensorrt",
+            CudaFallback::TensorRtRtx => "tensorrt-rtx",
+        }
+    }
+
+    /// A stored token; one this build doesn't know (a newer yosh's) reads as Auto.
+    pub fn from_token(token: &str) -> Self {
+        match token {
+            "tensorrt" => CudaFallback::TensorRt,
+            "tensorrt-rtx" => CudaFallback::TensorRtRtx,
+            _ => CudaFallback::Auto,
+        }
+    }
+}
+
+/// The backend choice with CUDA's engine fallback ([`Settings::upscale_choice`]).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct UpscaleChoice {
+    pub backend: UpscaleBackend,
+    /// Kept while another backend is chosen, so CUDA gets it back; [`UpscaleChoice::engines`]
+    /// is the one that applies.
+    pub fallback: CudaFallback,
+}
+
+impl UpscaleChoice {
+    /// The engine fallback that applies: the chosen one under CUDA on Windows, Auto otherwise
+    /// (Auto as the backend uses Auto's; Linux has TensorRT only).
+    #[cfg_attr(not(feature = "sr"), allow(dead_code))]
+    pub fn engines(self, windows: bool) -> CudaFallback {
+        if self.backend == UpscaleBackend::Cuda && windows { self.fallback } else { CudaFallback::Auto }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -170,11 +215,20 @@ pub struct Settings {
     /// AI upscaling (the optional add-on): pages shown above their source size are
     /// re-drawn by a model. Off by default, and inert until the add-on is installed.
     pub upscale: bool,
-    /// Read through [`Settings::upscale_choice`]; never holds `TensorRtRtx`.
+    /// Read through [`Settings::upscale_choice`].
     pub upscale_backend: UpscaleBackend,
-    /// With `upscale_backend` = TensorRT, run TensorRT-RTX instead (Windows). A
-    /// separate key so an older yosh reads the choice as plain TensorRT.
+    /// Written as CUDA with the TensorRT-RTX engine fallback, so a yosh from before CUDA runs
+    /// TensorRT-RTX for it (it read `tensorrt` + this as TensorRT-RTX). Read only to migrate
+    /// settings saved before CUDA.
     pub upscale_tensorrt_rtx: bool,
+    /// CUDA's engine fallback ([`CudaFallback::token`]). `None` in settings saved before CUDA:
+    /// their TensorRT and TensorRT-RTX choices read as CUDA with that engine fallback. A plain
+    /// string, so a token from a newer yosh reads as Auto instead of failing the parse.
+    pub upscale_cuda_fallback: Option<String>,
+    /// Install the add-on with TensorRT (`mangajanai setup --tensorrt`; off: `--no-tensorrt`).
+    /// On by default. Without it CUDA runs on the native kernels alone (RTX 30 series and
+    /// newer). Once the add-on is installed it follows what setup recorded (its `setup.json`).
+    pub addon_tensorrt: bool,
     /// libaji's native GPU kernels (RTX 30 and newer) instead of TensorRT engines on the
     /// TensorRT backends. On by default, and in settings saved before the key existed;
     /// off runs the upscaler with `AJI_NATIVE=off` ([`crate::addon::set_native_kernels`]).
@@ -231,6 +285,8 @@ impl Default for Settings {
             upscale: false,
             upscale_backend: UpscaleBackend::Auto,
             upscale_tensorrt_rtx: false,
+            upscale_cuda_fallback: None,
+            addon_tensorrt: true,
             upscale_native: true,
             upscale_profile: "balanced".into(),
             upscale_off: HashSet::new(),
@@ -244,21 +300,25 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// The upscaling backend choice, TensorRT-RTX included (Windows only).
-    pub fn upscale_choice(&self) -> UpscaleBackend {
-        match self.upscale_backend {
-            UpscaleBackend::TensorRt if self.upscale_tensorrt_rtx && cfg!(windows) => {
-                UpscaleBackend::TensorRtRtx
-            }
-            UpscaleBackend::TensorRtRtx => UpscaleBackend::TensorRt,
-            b => b,
-        }
+    /// The upscaling backend and CUDA's engine fallback. Settings saved before CUDA chose
+    /// TensorRT or TensorRT-RTX as backends: those read as CUDA with that engine fallback, as
+    /// MangaJaNai GUI migrates them.
+    pub fn upscale_choice(&self) -> UpscaleChoice {
+        let fallback = match &self.upscale_cuda_fallback {
+            Some(token) => CudaFallback::from_token(token),
+            None if self.upscale_backend == UpscaleBackend::Cuda && self.upscale_tensorrt_rtx => CudaFallback::TensorRtRtx,
+            None if self.upscale_backend == UpscaleBackend::Cuda => CudaFallback::TensorRt,
+            None => CudaFallback::Auto,
+        };
+        UpscaleChoice { backend: self.upscale_backend, fallback }
     }
 
-    /// Store a backend choice in the older-build-compatible form.
-    pub fn set_upscale_choice(&mut self, b: UpscaleBackend) {
-        self.upscale_tensorrt_rtx = b == UpscaleBackend::TensorRtRtx;
-        self.upscale_backend = if self.upscale_tensorrt_rtx { UpscaleBackend::TensorRt } else { b };
+    /// Store a backend choice, in a form a yosh from before CUDA still reads (CUDA as
+    /// `tensorrt`, its TensorRT-RTX fallback as `upscale_tensorrt_rtx`).
+    pub fn set_upscale_choice(&mut self, c: UpscaleChoice) {
+        self.upscale_backend = c.backend;
+        self.upscale_cuda_fallback = Some(c.fallback.token().to_string());
+        self.upscale_tensorrt_rtx = c.backend == UpscaleBackend::Cuda && c.fallback == CudaFallback::TensorRtRtx;
     }
 }
 
@@ -388,9 +448,6 @@ mod tests {
         }
     }
 
-    /// TensorRT-RTX is stored as `tensorrt` + a flag, so an older build (which
-    /// knows neither the variant nor the key) still parses the file and runs
-    /// plain TensorRT, and this build reads the choice back.
     #[test]
     fn native_kernels_default_on_and_round_trip() {
         let old: Settings = serde_json::from_str(r#"{"upscale":true}"#).unwrap();
@@ -400,35 +457,83 @@ mod tests {
         assert!(!back.upscale_native);
     }
 
+    /// Settings saved before CUDA: TensorRT and TensorRT-RTX were backends. They read as CUDA
+    /// with that engine fallback; Auto and DirectML stay, with Auto's.
     #[test]
-    fn tensorrt_rtx_choice_stays_readable_by_older_builds() {
-        let mut s = Settings::default();
-        s.set_upscale_choice(UpscaleBackend::TensorRtRtx);
-        let json = serde_json::to_string(&s).unwrap();
-        assert!(json.contains("\"upscale_backend\":\"tensorrt\""), "{json}");
-        assert!(json.contains("\"upscale_tensorrt_rtx\":true"), "{json}");
-        assert!(!json.contains("tensorrt-rtx"), "{json}");
+    fn backends_saved_before_cuda_migrate_to_cuda_with_that_fallback() {
+        let read = |json: &str| serde_json::from_str::<Settings>(json).unwrap().upscale_choice();
+        let cuda = |fallback| UpscaleChoice { backend: UpscaleBackend::Cuda, fallback };
+        assert_eq!(read(r#"{"upscale_backend":"tensorrt"}"#), cuda(CudaFallback::TensorRt));
+        assert_eq!(read(r#"{"upscale_backend":"tensorrt","upscale_tensorrt_rtx":false}"#), cuda(CudaFallback::TensorRt));
+        assert_eq!(read(r#"{"upscale_backend":"tensorrt","upscale_tensorrt_rtx":true}"#), cuda(CudaFallback::TensorRtRtx));
+        for (json, backend) in [
+            (r#"{}"#, UpscaleBackend::Auto),
+            (r#"{"upscale_backend":"auto"}"#, UpscaleBackend::Auto),
+            (r#"{"upscale_backend":"directml"}"#, UpscaleBackend::DirectMl),
+        ] {
+            assert_eq!(read(json), UpscaleChoice { backend, fallback: CudaFallback::Auto }, "{json}");
+        }
+        // Linux has TensorRT only: a migrated TensorRT-RTX choice applies as Auto there.
+        assert_eq!(cuda(CudaFallback::TensorRtRtx).engines(false), CudaFallback::Auto);
+        assert_eq!(cuda(CudaFallback::TensorRtRtx).engines(true), CudaFallback::TensorRtRtx);
+        // Auto and DirectML use Auto's engines, whatever CUDA's row was left on.
+        let auto = UpscaleChoice { backend: UpscaleBackend::Auto, fallback: CudaFallback::TensorRt };
+        assert_eq!(auto.engines(true), CudaFallback::Auto);
+        // A saved "cuda" (written by hand) and a newer build's fallback token read too.
+        assert_eq!(read(r#"{"upscale_backend":"cuda","upscale_cuda_fallback":"auto"}"#), cuda(CudaFallback::Auto));
+        assert_eq!(read(r#"{"upscale_backend":"tensorrt","upscale_cuda_fallback":"vulkan"}"#), cuda(CudaFallback::Auto));
+    }
 
-        // An older build's view: the same struct without the new key.
+    /// Once chosen here, the choice round-trips and the file stays readable by a yosh from
+    /// before CUDA, which knows neither the CUDA token nor the fallback key: it runs CUDA as
+    /// TensorRT, and the TensorRT-RTX fallback as TensorRT-RTX.
+    #[test]
+    fn cuda_choices_round_trip_and_stay_readable_by_older_builds() {
         #[derive(Deserialize)]
         struct Old {
-            upscale_backend: UpscaleBackend,
+            upscale_backend: OldBackend,
+            #[serde(default)]
+            upscale_tensorrt_rtx: bool,
         }
-        let old: Old = serde_json::from_str(&json).expect("older builds must still parse");
-        assert_eq!(old.upscale_backend, UpscaleBackend::TensorRt);
-
-        let back: Settings = serde_json::from_str(&json).unwrap();
-        let want = if cfg!(windows) { UpscaleBackend::TensorRtRtx } else { UpscaleBackend::TensorRt };
-        assert_eq!(back.upscale_choice(), want);
-
-        for b in [UpscaleBackend::Auto, UpscaleBackend::DirectMl, UpscaleBackend::TensorRt] {
-            s.set_upscale_choice(b);
-            assert!(!s.upscale_tensorrt_rtx);
-            assert_eq!(s.upscale_choice(), b);
+        #[derive(Deserialize, Debug, PartialEq)]
+        #[serde(rename_all = "lowercase")]
+        enum OldBackend {
+            Auto,
+            #[serde(rename = "directml")]
+            DirectMl,
+            #[serde(rename = "tensorrt")]
+            TensorRt,
         }
-        // The variant itself never round-trips as its own token.
-        assert_eq!(serde_json::to_string(&UpscaleBackend::TensorRtRtx).unwrap(), "\"tensorrt\"");
-        assert!(serde_json::from_str::<UpscaleBackend>("\"tensorrt-rtx\"").is_err());
+        use CudaFallback as F;
+        use UpscaleBackend as B;
+        for backend in [B::Auto, B::DirectMl, B::Cuda] {
+            for fallback in [F::Auto, F::TensorRt, F::TensorRtRtx] {
+                let c = UpscaleChoice { backend, fallback };
+                let mut s = Settings::default();
+                s.set_upscale_choice(c);
+                let json = serde_json::to_string(&s).unwrap();
+                let back: Settings = serde_json::from_str(&json).unwrap();
+                assert_eq!(back.upscale_choice(), c, "{json}");
+                let old: Old = serde_json::from_str(&json).expect("older builds must still parse");
+                let want = match backend {
+                    B::Auto => OldBackend::Auto,
+                    B::DirectMl => OldBackend::DirectMl,
+                    B::Cuda => OldBackend::TensorRt,
+                };
+                assert_eq!(old.upscale_backend, want, "{json}");
+                assert_eq!(old.upscale_tensorrt_rtx, backend == B::Cuda && fallback == F::TensorRtRtx, "{json}");
+            }
+        }
+        assert!(!serde_json::to_string(&UpscaleBackend::Cuda).unwrap().contains("cuda"));
+    }
+
+    #[test]
+    fn the_addons_tensorrt_is_on_by_default() {
+        assert!(Settings::default().addon_tensorrt);
+        let old: Settings = serde_json::from_str(r#"{"upscale":true}"#).unwrap();
+        assert!(old.addon_tensorrt, "settings saved before the key install TensorRT");
+        let off: Settings = serde_json::from_str(r#"{"addon_tensorrt":false}"#).unwrap();
+        assert!(!off.addon_tensorrt);
     }
 
     /// `Auto` defers to the power source; every other choice pins its tier.

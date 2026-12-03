@@ -11,6 +11,7 @@ mod addon_setup;
 mod addon_store;
 mod app;
 mod config;
+mod cuda;
 #[cfg(feature = "flipbench")]
 mod flipbench;
 mod gpu;
