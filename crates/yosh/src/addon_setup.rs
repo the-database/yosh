@@ -33,19 +33,19 @@ use yosh_engine::pool::Waker;
 
 /// The MangaJaNaiCLI release the add-on is installed from. A bump here offers installed add-ons
 /// an update.
-pub const CLI_VERSION: &str = "v0.9.6";
+pub const CLI_VERSION: &str = "v0.10.0";
 const CLI_REPO: &str = "the-database/MangaJaNaiCLI";
 #[cfg(windows)]
 const CLI_ASSET: (&str, &str, u64) = (
     "mangajanai-windows-x64.zip",
-    "87cd92deb957b220a381c5af5f94420b45d7694abf5beb7b6de404ab27ee4cd5",
-    58_790_092,
+    "8305ccec93f16314cc8d900b75e05a11df668e13dd2d006bde14bbb8c1f1e792",
+    84_256_488,
 );
 #[cfg(not(windows))]
 const CLI_ASSET: (&str, &str, u64) = (
     "mangajanai-linux-x64.tar.zst",
-    "8b3999c253078ac3f6546867929f7e74347fc3b94c709e864239b57424cbf4a6",
-    29_322_741,
+    "f37840932c2a36bf464099a31ee8658108bbb92d1131433b11f792474c7a54e6",
+    50_614_503,
 );
 const PROGRAM: &str = if cfg!(windows) { "mangajanai.exe" } else { "mangajanai" };
 const RECORD: &str = "yosh-addon.json";
