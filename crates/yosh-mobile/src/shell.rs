@@ -479,6 +479,9 @@ impl ApplicationHandler for Shell {
         {
             self.picker_pending = false;
             self.open_picked(&uri);
+        } else if let Some(uri) = self.platform.take_opened() {
+            // a book another app opened in this one (on a cold launch, the reason it started)
+            self.open_picked(&uri);
         } else if let Some(key) = rebuild_book {
             // The book that was open is almost always still *parked* — the source
             // outlives the App teardown above — so re-attach it directly: zero I/O,
@@ -627,6 +630,8 @@ impl ApplicationHandler for Shell {
                     && let Some(uri) = self.platform.take_picked()
                 {
                     self.picker_pending = false;
+                    self.open_picked(&uri);
+                } else if let Some(uri) = self.platform.take_opened() {
                     self.open_picked(&uri);
                 }
                 // The single drain point for everything the shell's background
