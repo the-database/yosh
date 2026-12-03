@@ -96,11 +96,12 @@ impl Backend {
 /// model (...) and this backend (aji_cuda) has no TensorRT". Installing TensorRT fixes it; any
 /// other error (a file that can't be read, say) is the model's own.
 pub fn is_native_unsupported(err: &str) -> bool {
-    err.contains("the native kernels can't run this model") || err.contains("has no TensorRT")
+    err.contains("the native kernels can't run this model") && err.contains("has no TensorRT")
 }
 
 /// Whether the system loader finds the library `name` (loaded and unloaded again): e.g. a
-/// system TensorRT's `nvinfer_11.dll` / `libnvinfer.so.11`.
+/// system TensorRT's `libnvinfer.so.11`. On Windows this is the default DLL search, PATH
+/// included, which isn't where libaji looks for TensorRT's DLLs: don't use it for those.
 pub fn library_loads(name: &str) -> bool {
     // SAFETY: only for vendor libraries whose initializers set up their own state.
     unsafe { libloading::Library::new(name) }.is_ok()
@@ -109,6 +110,9 @@ pub fn library_loads(name: &str) -> bool {
 /// libaji's reason in an [`is_native_unsupported`] error (the text in the parentheses after
 /// "can't run this model"), or `None` when it has none.
 pub fn native_unsupported_reason(err: &str) -> Option<&str> {
+    if !is_native_unsupported(err) {
+        return None;
+    }
     let start = err.find("can't run this model (")? + "can't run this model (".len();
     let mut depth = 1;
     for (i, c) in err[start..].char_indices() {
@@ -751,11 +755,18 @@ mod tests {
         let e = "4x_Model: the native kernels can't run this model (not 3-channel (gray)), and this backend (aji_cuda) has no TensorRT";
         assert!(is_native_unsupported(e));
         assert_eq!(native_unsupported_reason(e), Some("not 3-channel (gray)"));
-        for other in ["out of GPU memory loading x", "model not installed: a.onnx", "x: can't read the file"] {
+        // Both halves of libaji's message: either alone is some other error.
+        for other in [
+            "out of GPU memory loading x",
+            "model not installed: a.onnx",
+            "x: can't read the file",
+            "m: the native kernels can't run this model (fp32)",
+            "aji_trt: has no TensorRT",
+        ] {
             assert!(!is_native_unsupported(other), "{other}");
             assert_eq!(native_unsupported_reason(other), None);
         }
-        assert_eq!(native_unsupported_reason("m: the native kernels can't run this model ()"), None);
+        assert_eq!(native_unsupported_reason("m: the native kernels can't run this model (), and aji_cuda has no TensorRT"), None);
     }
 
     #[test]

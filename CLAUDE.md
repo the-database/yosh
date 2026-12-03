@@ -265,8 +265,12 @@ scripts/flipbench.ps1 -Base <ref> -Book "<book>" [-LibraryRoot "<dir>"]         
   (`yosh_image::aji::is_native_unsupported`) runs on DirectML under Auto on Windows (a per-model
   fallback, `AjiUpscaler::with_directml_fallback`), else fails naming TensorRT as the fix.
   TensorRT counts as installed only with `nvinfer_11.dll` / `libnvinfer.so.11` in the runtime
-  pack, beside libaji or on the system (`tensorrt_installed`, MangaJaNaiCLI's rule). Without it
-  the native kernels are forced on and their switch is locked.
+  pack, beside libaji, or (Linux only) on the system (`tensorrt_installed`): libaji loads
+  TensorRT's DLLs with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | DEFAULT_DIRS`, not PATH, so a Windows
+  PATH TensorRT doesn't count. Without it the native kernels are forced on, and on a machine
+  with an NVIDIA GPU their switch is locked. "Turn on *Include TensorRT*" is only appended
+  (`upscale_trt_fix`, `AjiUpscaler::with_trt_fix`, `addon::TrtStart`) where yosh installed the
+  add-on: a hand-made one has no such checkbox.
 - **GPU memory is given back while idle** (`Upscaler::release_gpu`, libaji >= v0.24.0's
   `aji_img_release_device`): `AjiUpscaler` closes its models and contexts and frees the device —
   on TensorRT/TensorRT-RTX that drops the CUDA context the runtime would keep until exit (an RTX 5090
@@ -311,11 +315,17 @@ scripts/flipbench.ps1 -Base <ref> -Book "<book>" [-LibraryRoot "<dir>"]         
   which updates `CLI_VERSION` and both `CLI_ASSET` pins from the downloaded archives). `YOSH_ADDON_ARCHIVE=<archive>`
   installs from a local MangaJaNaiCLI build instead (not pin-checked); `install_end_to_end` is the
   manual whole-install test (`--ignored`; `YOSH_TEST_NO_TENSORRT=1` installs without TensorRT).
-  *Include TensorRT* (`addon_tensorrt`, on by default) passes `--tensorrt` / `--no-tensorrt` to setup
-  when its `--help` lists them (`Features`); it follows setup.json's `declined_tensorrt` on each start
-  unless a change waits. Adding TensorRT runs setup at once (libaji, which never retries a backend
-  load, uses it after a restart); removing it while libaji is loaded waits for the next start, as an
-  Update does. It can't be unticked on Linux without an RTX 30 or newer (setup refuses there).
+  *Include TensorRT* passes `--tensorrt` / `--no-tensorrt` to setup, always explicitly, when its
+  `--help` lists them (`Features`). The box (`cuda::tensorrt_box`): the user's change not yet
+  applied (`addon_tensorrt`, `Some` until the add-on has it), else what a finished add-on has
+  (`addon_setup::trt_on_disk`: declined → off, TensorRT installed → on; `None` for an unfinished
+  install, so its retry keeps the choice), else the GPUs' default: off when any NVIDIA GPU is 8.0+
+  (TensorRT is then only for custom models the native kernels can't run), on when the NVIDIA GPUs
+  are all 7.5, locked on there on Linux (setup refuses the decline). Never call it recommended.
+  Adding TensorRT runs setup at once (libaji, which never retries a backend load, uses it after a
+  restart, and `upscale_has_trt` stays false until then); removing it while libaji is loaded waits
+  for the next start (`State::trt_change_due`). On an add-on that needs its Update the change
+  waits for the Update; it never starts one.
 - **Shared pack store:**
   - An installed (not portable) yosh runs setup with `--store --app-id yosh-addon --app-path
     <the add-on's mangajanai>`, when the add-on's mangajanai has it (`Features::store`).

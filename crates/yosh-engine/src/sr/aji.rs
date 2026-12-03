@@ -320,6 +320,9 @@ pub struct AjiUpscaler {
     compute_capability: Option<(i32, i32)>,
     /// TensorRT on TensorRT-RTX; DirectML on TensorRT with [`AjiUpscaler::with_directml_fallback`].
     fallback: Option<Fallback>,
+    /// A model the native kernels can't run says how to get TensorRT
+    /// ([`AjiUpscaler::with_trt_fix`]).
+    trt_fix: bool,
     /// The first model that fell back, and why ([`Upscaler::fallback`]).
     fell_back: Mutex<Option<SrFallback>>,
     /// Where models are looked up, in order: the add-on's `models/` first (the user's own
@@ -389,6 +392,7 @@ impl AjiUpscaler {
             backend,
             compute_capability: device.compute_capability,
             fallback,
+            trt_fix: false,
             fell_back: Mutex::new(None),
             models_dirs: vec![dir.join("models")],
             rules: RwLock::new(Arc::new(rules)),
@@ -420,6 +424,13 @@ impl AjiUpscaler {
         if on && self.backend == Backend::TensorRt {
             self.fallback = Some(Fallback::new(Backend::DirectMl));
         }
+        self
+    }
+
+    /// Whether a model that fails for want of TensorRT says how to install it
+    /// ([`crate::i18n::Strings::upscale_trt_fix`]): only where the add-on has that checkbox.
+    pub fn with_trt_fix(mut self, on: bool) -> Self {
+        self.trt_fix = on;
         self
     }
 
@@ -739,7 +750,9 @@ impl AjiUpscaler {
         let Some(fb) = fb else {
             slots.insert(name.to_string(), Slot::Failed);
             if native_unsupported {
-                return Err(format!("{err}. {}", crate::i18n::tr().upscale_model_needs_trt));
+                let t = crate::i18n::tr();
+                let fix = if self.trt_fix { t.upscale_trt_fix } else { "" };
+                return Err(format!("{err}. {}{fix}", t.upscale_model_needs_trt));
             }
             return Err(err);
         };

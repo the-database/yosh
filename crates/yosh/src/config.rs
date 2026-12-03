@@ -225,10 +225,12 @@ pub struct Settings {
     /// their TensorRT and TensorRT-RTX choices read as CUDA with that engine fallback. A plain
     /// string, so a token from a newer yosh reads as Auto instead of failing the parse.
     pub upscale_cuda_fallback: Option<String>,
-    /// Install the add-on with TensorRT (`mangajanai setup --tensorrt`; off: `--no-tensorrt`).
-    /// On by default. Without it CUDA runs on the native kernels alone (RTX 30 series and
-    /// newer). Once the add-on is installed it follows what setup recorded (its `setup.json`).
-    pub addon_tensorrt: bool,
+    /// *Include TensorRT* as the user set it, until setup has applied it
+    /// (`mangajanai setup --tensorrt` / `--no-tensorrt`): before an install, an install that
+    /// didn't finish, a change waiting for an update or for the next start. `None`: what the
+    /// installed add-on has, else the GPUs' default (`cuda::tensorrt_box`; off with an RTX 30
+    /// series or newer, where CUDA runs on the native kernels alone).
+    pub addon_tensorrt: Option<bool>,
     /// libaji's native GPU kernels (RTX 30 and newer) instead of TensorRT engines on the
     /// TensorRT backends. On by default, and in settings saved before the key existed;
     /// off runs the upscaler with `AJI_NATIVE=off` ([`crate::addon::set_native_kernels`]).
@@ -286,7 +288,7 @@ impl Default for Settings {
             upscale_backend: UpscaleBackend::Auto,
             upscale_tensorrt_rtx: false,
             upscale_cuda_fallback: None,
-            addon_tensorrt: true,
+            addon_tensorrt: None,
             upscale_native: true,
             upscale_profile: "balanced".into(),
             upscale_off: HashSet::new(),
@@ -302,7 +304,10 @@ impl Default for Settings {
 impl Settings {
     /// The upscaling backend and CUDA's engine fallback. Settings saved before CUDA chose
     /// TensorRT or TensorRT-RTX as backends: those read as CUDA with that engine fallback, as
-    /// MangaJaNai GUI migrates them.
+    /// MangaJaNai GUI migrates them. A yosh from before CUDA that saves the settings drops
+    /// `upscale_cuda_fallback`, so after a trip through one an Auto engine fallback comes back
+    /// as TensorRT (TensorRT-RTX survives, in `upscale_tensorrt_rtx`): there is no older key to
+    /// keep Auto in.
     pub fn upscale_choice(&self) -> UpscaleChoice {
         let fallback = match &self.upscale_cuda_fallback {
             Some(token) => CudaFallback::from_token(token),
@@ -528,12 +533,12 @@ mod tests {
     }
 
     #[test]
-    fn the_addons_tensorrt_is_on_by_default() {
-        assert!(Settings::default().addon_tensorrt);
+    fn the_addons_tensorrt_has_no_choice_until_the_user_makes_one() {
+        assert_eq!(Settings::default().addon_tensorrt, None);
         let old: Settings = serde_json::from_str(r#"{"upscale":true}"#).unwrap();
-        assert!(old.addon_tensorrt, "settings saved before the key install TensorRT");
+        assert_eq!(old.addon_tensorrt, None, "settings saved before the key take the GPUs' default");
         let off: Settings = serde_json::from_str(r#"{"addon_tensorrt":false}"#).unwrap();
-        assert!(!off.addon_tensorrt);
+        assert_eq!(off.addon_tensorrt, Some(false));
     }
 
     /// `Auto` defers to the power source; every other choice pins its tier.

@@ -64,9 +64,9 @@ and the models (about 1 GB with an NVIDIA GPU).
 
 - **GPUs:** NVIDIA through CUDA (TensorRT-RTX can be picked on Windows), and AMD or Intel through
   DirectML on Windows. On Linux, NVIDIA only. Not on Android.
-- **TensorRT is optional:** untick *Include TensorRT* to leave it out. An RTX 30 series or newer
-  runs CUDA without it, but a model its native kernels can't run then needs TensorRT (on Windows,
-  Auto runs that model on DirectML). An RTX 20 / GTX 16 series needs TensorRT for CUDA.
+- **TensorRT is optional** (*Include TensorRT*, a few GB): only for custom models the built-in CUDA
+  kernels can't run, so it's off by default on an RTX 30 series or newer (on Windows, Auto runs
+  such a model on DirectML). An RTX 20 / GTX 16 series needs it for CUDA, so it's on there.
 - **Profiles:** `Shift`+`1` `2` `3` pick the built-in Quality, Balanced (the default) or Performance
   profiles. `Ctrl`+`1`…`9` are your own, set up in Settings → AI upscaling → *Edit profiles*: which
   model upscales gray or colour pages at which source height and scale, and whether gray pages get

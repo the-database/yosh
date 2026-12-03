@@ -86,6 +86,10 @@ pub struct TensorRtNeed {
     pub nvidia: bool,
     /// The RTX 20 / GTX 16 series GPUs, which need TensorRT for CUDA ("A, B"; empty for none).
     pub needs: String,
+    /// Ticked by default: an NVIDIA GPU TensorRT runs on, but none the native kernels run on
+    /// (8.0+), so CUDA needs it. With an RTX 30 series or newer it's off by default: it's then
+    /// only for custom models the native kernels can't run.
+    pub default: bool,
     /// It can't be left out: Linux, where CUDA is the only backend, with no GPU the native kernels
     /// run on (MangaJaNaiCLI's setup refuses `--no-tensorrt` there).
     pub required: bool,
@@ -104,24 +108,64 @@ pub fn tensorrt_need(gpus: &[(String, (i32, i32))], windows: bool) -> TensorRtNe
             needs.push(name);
         }
     }
-    TensorRtNeed { nvidia, needs: needs.join(", "), required: !windows && without == CudaState::NeedsTensorRt }
+    let default = without == CudaState::NeedsTensorRt;
+    TensorRtNeed { nvidia, needs: needs.join(", "), default, required: !windows && default }
+}
+
+/// What a setup-made add-on has, once its install has finished: TensorRT ([`tensorrt_installed`])
+/// and whether setup recorded leaving it out (`declined_tensorrt` in setup.json).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TrtOnDisk {
+    pub trt: bool,
+    pub declined: bool,
+}
+
+impl TrtOnDisk {
+    /// Whether the add-on counts as having TensorRT, given the GPUs' `default` for an add-on that
+    /// says neither (installed with no NVIDIA GPU, say). A recorded decline wins over a TensorRT
+    /// the system has, which setup can't take away.
+    pub fn on(self, default: bool) -> bool {
+        if self.declined {
+            false
+        } else {
+            self.trt || default
+        }
+    }
+
+    /// Whether the add-on has what the user chose, so their choice is applied and can go
+    /// (`default`: the GPUs' default, `None` while NVML hasn't answered; it only matters for an
+    /// add-on with neither TensorRT nor a decline).
+    pub fn applied(self, choice: bool, default: Option<bool>) -> bool {
+        let has = if self.declined || self.trt { Some(self.on(false)) } else { default };
+        has == Some(choice)
+    }
+}
+
+/// Settings' *Include TensorRT* box: ticked, and whether it's locked on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrtBox {
+    pub on: bool,
+    pub locked: bool,
+}
+
+/// [`TrtBox`] from the user's change not yet applied (`choice`: before an install, waiting for
+/// an update or the next start, or an install that didn't finish), else what a finished add-on
+/// has (`disk`), else the GPUs' default. Setup gets `--tensorrt` / `--no-tensorrt` from it.
+pub fn tensorrt_box(choice: Option<bool>, disk: Option<TrtOnDisk>, need: &TensorRtNeed) -> TrtBox {
+    let on = choice.unwrap_or_else(|| disk.map_or(need.default, |d| d.on(need.default)));
+    TrtBox { on: on || need.required, locked: need.required }
 }
 
 /// What the add-on has for the CUDA backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CudaRuntime {
-    /// TensorRT ([`tensorrt_installed`]).
+    /// TensorRT ([`tensorrt_installed`]), as far as libaji in this process can use it.
     pub trt: bool,
     /// libaji's native CUDA kernels ([`native_available`]).
     pub native: bool,
 }
 
 impl CudaRuntime {
-    /// What the add-on in `dir` has.
-    pub fn probe(dir: &Path) -> Self {
-        CudaRuntime { trt: tensorrt_installed(dir), native: native_available(dir) }
-    }
-
     /// [`cuda_state`] of a GPU of compute capability `cc` with this runtime.
     pub fn state(self, cc: Option<(i32, i32)>) -> CudaState {
         cuda_state(cc, self.trt, self.native)
@@ -135,8 +179,8 @@ pub fn native_available(dir: &Path) -> bool {
 
 /// Whether the TensorRT runtime libaji's TensorRT backend loads is installed for the add-on in
 /// `dir`, as MangaJaNaiCLI decides it: [`NVINFER_LIB`] in the pack folder the add-on's
-/// `aji-runtime.json` names for it (a shared pack store install), else beside libaji, else where
-/// the system loader finds it (a system TensorRT of that major). `trtexec` alone, or another
+/// `aji-runtime.json` names for it (a shared pack store install), else beside libaji, else (Linux)
+/// where the system loader finds it (a system TensorRT of that major). `trtexec` alone, or another
 /// major's TensorRT, doesn't count.
 pub fn tensorrt_installed(dir: &Path) -> bool {
     let json = std::env::var_os("AJI_RUNTIME_JSON")
@@ -166,14 +210,16 @@ fn runtime_pack(json: &Path, key: &str) -> Option<PathBuf> {
 }
 
 /// Whether the system loader finds [`NVINFER_LIB`] (loaded and unloaded again, once a run: a
-/// system install doesn't come and go while yosh runs).
-#[cfg(feature = "sr")]
+/// system install doesn't come and go while yosh runs). Linux only: on Windows libaji loads
+/// TensorRT's DLLs from its own folder and the pack folders, not PATH, so a TensorRT elsewhere
+/// isn't one it uses.
+#[cfg(all(feature = "sr", not(windows)))]
 fn system_nvinfer() -> bool {
     static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FOUND.get_or_init(|| yosh_engine::sr::aji::library_loads(NVINFER_LIB))
 }
 
-#[cfg(not(feature = "sr"))]
+#[cfg(any(not(feature = "sr"), windows))]
 fn system_nvinfer() -> bool {
     false
 }
@@ -220,19 +266,64 @@ mod tests {
         let g = |name: &str, cc| (name.to_string(), cc);
         // RTX 30 and newer run without it
         let new = [g("RTX 3080", (8, 6))];
-        assert_eq!(tensorrt_need(&new, true), TensorRtNeed { nvidia: true, needs: String::new(), required: false });
-        assert_eq!(tensorrt_need(&new, false), TensorRtNeed { nvidia: true, needs: String::new(), required: false });
-        // an RTX 20 needs it: DirectML instead on Windows, no leaving it out on Linux
+        let newer = TensorRtNeed { nvidia: true, needs: String::new(), default: false, required: false };
+        assert_eq!(tensorrt_need(&new, true), newer);
+        assert_eq!(tensorrt_need(&new, false), newer);
+        // an RTX 20 needs it: on by default; DirectML instead on Windows, no leaving it out on Linux
         let old = [g("RTX 2080", (7, 5)), g("RTX 2080", (7, 5))];
-        assert_eq!(tensorrt_need(&old, true), TensorRtNeed { nvidia: true, needs: "RTX 2080".into(), required: false });
-        assert_eq!(tensorrt_need(&old, false), TensorRtNeed { nvidia: true, needs: "RTX 2080".into(), required: true });
-        // beside a newer GPU, Linux can leave it out too
+        let needs = |required| TensorRtNeed { nvidia: true, needs: "RTX 2080".into(), default: true, required };
+        assert_eq!(tensorrt_need(&old, true), needs(false));
+        assert_eq!(tensorrt_need(&old, false), needs(true));
+        // beside a newer GPU it's optional, on Linux too
         let mixed = [g("RTX 2080", (7, 5)), g("RTX 3080", (8, 6))];
-        assert!(!tensorrt_need(&mixed, false).required);
+        assert!(!tensorrt_need(&mixed, false).required && !tensorrt_need(&mixed, false).default);
         assert_eq!(tensorrt_need(&mixed, false).needs, "RTX 2080");
         // too old for TensorRT, or no NVIDIA GPU: the choice doesn't matter
         assert_eq!(tensorrt_need(&[g("GTX 1080", (6, 1))], false), TensorRtNeed::default());
         assert_eq!(tensorrt_need(&[], true), TensorRtNeed::default());
+    }
+
+    #[test]
+    fn the_box_is_off_on_rtx_30_and_newer_unless_tensorrt_is_installed() {
+        let g = |cc| vec![("GPU".to_string(), cc)];
+        let new = tensorrt_need(&g((8, 6)), true);
+        let old_win = tensorrt_need(&g((7, 5)), true);
+        let old_linux = tensorrt_need(&g((7, 5)), false);
+        let (open, ticked, locked) = (
+            TrtBox { on: false, locked: false },
+            TrtBox { on: true, locked: false },
+            TrtBox { on: true, locked: true },
+        );
+        // a fresh install: off on an RTX 30+, on for an RTX 20 (locked on Linux)
+        assert_eq!(tensorrt_box(None, None, &new), open);
+        assert_eq!(tensorrt_box(None, None, &old_win), ticked);
+        assert_eq!(tensorrt_box(None, None, &old_linux), locked);
+        // an add-on that has TensorRT keeps it; one that left it out stays without
+        let has = TrtOnDisk { trt: true, declined: false };
+        let left_out = TrtOnDisk { trt: false, declined: true };
+        assert_eq!(tensorrt_box(None, Some(has), &new), ticked);
+        assert_eq!(tensorrt_box(None, Some(left_out), &new), open);
+        assert_eq!(tensorrt_box(None, Some(left_out), &old_win), open);
+        // neither (installed without an NVIDIA GPU): the GPUs' default
+        assert_eq!(tensorrt_box(None, Some(TrtOnDisk::default()), &new), open);
+        assert_eq!(tensorrt_box(None, Some(TrtOnDisk::default()), &old_win), ticked);
+        // a decline wins over a system TensorRT setup can't remove
+        assert_eq!(tensorrt_box(None, Some(TrtOnDisk { trt: true, declined: true }), &new), open);
+        // the user's change not applied yet wins, but Linux can't leave it out
+        assert_eq!(tensorrt_box(Some(true), Some(left_out), &new), ticked);
+        assert_eq!(tensorrt_box(Some(false), Some(has), &new), open);
+        assert_eq!(tensorrt_box(Some(false), None, &old_linux), locked);
+    }
+
+    #[test]
+    fn a_choice_is_applied_once_the_add_on_has_it() {
+        let has = TrtOnDisk { trt: true, declined: false };
+        let left_out = TrtOnDisk { trt: false, declined: true };
+        let neither = TrtOnDisk::default();
+        assert!(has.applied(true, None) && !has.applied(false, Some(false)));
+        assert!(left_out.applied(false, None) && !left_out.applied(true, Some(true)));
+        // neither: the default decides, and an unknown default keeps the choice
+        assert!(neither.applied(false, Some(false)) && !neither.applied(false, None));
     }
 
     #[test]

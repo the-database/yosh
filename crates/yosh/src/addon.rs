@@ -44,10 +44,17 @@ pub struct Running {
     pub device: String,
     /// What was tried first but couldn't start, shown under the Settings status.
     pub fallback: Option<StartFallback>,
-    /// CUDA without TensorRT, on the native kernels alone ([`crate::cuda::CudaState::NativeOnly`]):
-    /// `Some(true)` when a model they can't run goes to DirectML (Auto on Windows), `Some(false)`
-    /// when it fails.
-    pub native_only: Option<bool>,
+}
+
+/// What the app knows about the add-on's TensorRT when it starts the upscaler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrtStart {
+    /// libaji in this process can use TensorRT: it's installed, and wasn't added after libaji
+    /// had loaded without it (libaji never retries a backend load).
+    pub has_trt: bool,
+    /// The add-on has *Include TensorRT* (yosh installed it): errors about missing TensorRT
+    /// say to tick it ([`yosh_engine::i18n::Strings::upscale_trt_fix`]).
+    pub trt_fix: bool,
 }
 
 /// Why the upscaler runs on another backend than the one tried first.
@@ -185,11 +192,11 @@ pub fn installed(dir: &Path) -> bool {
 /// device take a moment); the result arrives on the returned channel, after which
 /// `wake` is called (send-then-wake).
 /// `rules` are the active profile's ([`crate::profiles`]).
-pub fn start(dir: PathBuf, choice: UpscaleChoice, rules: Vec<SrRule>, wake: Waker) -> Receiver<Started> {
+pub fn start(dir: PathBuf, choice: UpscaleChoice, trt: TrtStart, rules: Vec<SrRule>, wake: Waker) -> Receiver<Started> {
     let (tx, rx) = std::sync::mpsc::channel();
     let wake2 = wake.clone();
     std::thread::spawn(move || {
-        let _ = tx.send(start_blocking(&dir, choice, rules, wake2));
+        let _ = tx.send(start_blocking(&dir, choice, trt, rules, wake2));
         wake();
     });
     rx
@@ -286,13 +293,13 @@ fn pick_device(
         Backend::TensorRtRtx => crate::cuda::cuda_state(d.compute_capability, true, false),
         Backend::TensorRt => rt.state(d.compute_capability),
     };
-    if listed.is_empty() && backend == Backend::TensorRt && !rt.trt {
+    // NVML's GPUs only explain why CUDA listed none: never run on one (its id is a position,
+    // not libaji's device id).
+    let from_nvml = listed.is_empty() && backend == Backend::TensorRt && !rt.trt;
+    if from_nvml {
         listed = nvml();
-        if listed.iter().all(|d| state(d).usable()) {
-            return Pick::Next { err: None, needs_trt: None };
-        }
-    }
-    if let Some(d) = listed.iter().find(|d| state(d).usable()) {
+        listed.retain(|d| !state(d).usable());
+    } else if let Some(d) = listed.iter().find(|d| state(d).usable()) {
         return Pick::Device(d.clone());
     }
     let needs: Vec<_> = listed.iter().filter(|d| state(d) == CudaState::NeedsTensorRt).collect();
@@ -322,10 +329,12 @@ fn nvml_devices() -> Vec<yosh_engine::sr::aji::Device> {
 }
 
 #[cfg(feature = "sr")]
-fn start_blocking(dir: &Path, choice: UpscaleChoice, rules: Vec<SrRule>, wake: Waker) -> Started {
+fn start_blocking(dir: &Path, choice: UpscaleChoice, trt: TrtStart, rules: Vec<SrRule>, wake: Waker) -> Started {
     use yosh_engine::sr::aji::{AjiUpscaler, Backend, enum_devices};
     let windows = cfg!(windows);
-    let rt = crate::cuda::CudaRuntime::probe(dir);
+    // The app's word on TensorRT, not the disk's: TensorRT added beside a loaded libaji is on
+    // disk but not in this process.
+    let rt = crate::cuda::CudaRuntime { trt: trt.has_trt, native: crate::cuda::native_available(dir) };
     // The Auto engine fallback looks at TensorRT-RTX only when the add-on has it. A device
     // list that fails or comes back empty just leaves it out: no fallback to report.
     let mut rtx_device = (choice.backend != UpscaleBackend::DirectMl
@@ -353,7 +362,8 @@ fn start_blocking(dir: &Path, choice: UpscaleChoice, rules: Vec<SrRule>, wake: W
             Pick::Device(d) => d,
             Pick::Next { err: e, needs_trt: n } => {
                 if let Some(e) = e {
-                    err = e;
+                    let fix = if n.is_some() && trt.trt_fix { yosh_engine::i18n::tr().upscale_trt_fix } else { "" };
+                    err = format!("{e}{fix}");
                 }
                 needs_trt = n.or(needs_trt);
                 continue;
@@ -368,10 +378,8 @@ fn start_blocking(dir: &Path, choice: UpscaleChoice, rules: Vec<SrRule>, wake: W
                 let up = up
                     .with_model_dirs(models_dirs(dir).into_iter().skip(1))
                     .with_native_kernels(native)
-                    .with_directml_fallback(dml);
-                let native_only = (b == Backend::TensorRt
-                    && rt.state(device.compute_capability) == crate::cuda::CudaState::NativeOnly)
-                    .then_some(dml);
+                    .with_directml_fallback(dml)
+                    .with_trt_fix(trt.trt_fix);
                 // What runs instead of TensorRT-RTX: CUDA without TensorRT isn't TensorRT.
                 let to = if b == Backend::TensorRt && !rt.trt { "CUDA" } else { b.label() };
                 let fallback = match rtx_failed {
@@ -386,7 +394,7 @@ fn start_blocking(dir: &Path, choice: UpscaleChoice, rules: Vec<SrRule>, wake: W
                     None => None,
                 };
                 let device = format!("{} · {}", device.name, b.display_name());
-                return Ok(Running { upscaler: Arc::new(up), device, fallback, native_only });
+                return Ok(Running { upscaler: Arc::new(up), device, fallback });
             }
             Err(e) => err = e,
         }
@@ -395,7 +403,7 @@ fn start_blocking(dir: &Path, choice: UpscaleChoice, rules: Vec<SrRule>, wake: W
 }
 
 #[cfg(not(feature = "sr"))]
-fn start_blocking(_dir: &Path, _choice: UpscaleChoice, _rules: Vec<SrRule>, _wake: Waker) -> Started {
+fn start_blocking(_dir: &Path, _choice: UpscaleChoice, _trt: TrtStart, _rules: Vec<SrRule>, _wake: Waker) -> Started {
     Err("this build has no upscaling support".into())
 }
 
@@ -515,6 +523,11 @@ mod tests {
             Pick::Next { err: Some((t.upscale_needs_trt)("RTX 2080")), needs_trt: Some("RTX 2080".into()) }
         );
         assert_eq!(pick_device(TensorRt, Ok(vec![]), NO_TRT, || vec![rtx3080.clone()]), Pick::Next { err: None, needs_trt: None });
+        // ...and never picks one of NVML's GPUs, even one CUDA would run on.
+        assert_eq!(
+            pick_device(TensorRt, Ok(vec![]), NO_TRT, || vec![rtx3080.clone(), rtx2080.clone()]),
+            Pick::Next { err: Some((t.upscale_needs_trt)("RTX 2080")), needs_trt: Some("RTX 2080".into()) }
+        );
         // Two of the same card are named once.
         let twins = vec![dev(1, "RTX 2080", Some((7, 5))), dev(2, "RTX 2080", Some((7, 5)))];
         assert_eq!(gpu_names(&twins), "RTX 2080");

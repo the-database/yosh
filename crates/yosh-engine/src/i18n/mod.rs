@@ -241,19 +241,20 @@ pub struct Strings {
     /// when Auto tried TensorRT-RTX and CUDA didn't start either), or CUDA to DirectML for a
     /// model the native kernels can't run without TensorRT.
     pub upscale_fallback: fn(&str, &str, &str) -> String,
-    /// CUDA can't start: "{gpu}: CUDA needs TensorRT on this GPU. Turn on “Include TensorRT”…"
-    /// (an RTX 20 / GTX 16 series GPU without TensorRT).
+    /// CUDA can't start: "{gpu}: CUDA needs TensorRT on this GPU." (an RTX 20 / GTX 16 series
+    /// GPU without TensorRT; [`Strings::upscale_trt_fix`] follows where the add-on has the
+    /// checkbox).
     pub upscale_needs_trt: fn(&str) -> String,
     /// Auto went on to DirectML for that reason (Windows): "Using DirectML: {gpu} needs…".
     pub upscale_dml_needs_trt: fn(&str) -> String,
     /// CUDA can't start: "{gpu} is too old for CUDA (it needs an RTX 20 / GTX 16 series or newer)."
     pub upscale_too_old: fn(&str) -> String,
-    /// Under the status while CUDA runs on the native kernels alone (no TensorRT): models they
-    /// can't run fail, or (Auto on Windows) run on DirectML.
-    pub upscale_native_only: &'static str,
-    pub upscale_native_only_dml: &'static str,
     /// Added to a model's load error when the native kernels can't run it without TensorRT.
     pub upscale_model_needs_trt: &'static str,
+    /// Appended to the TensorRT messages above where the add-on was installed by yosh (so has
+    /// the *Include TensorRT* checkbox): " Turn on “Include TensorRT” to install it." It brings
+    /// its own leading space where the language puts one between sentences.
+    pub upscale_trt_fix: &'static str,
     /// The native kernels switch's hover while it's disabled (no TensorRT).
     pub upscale_native_needs_trt: &'static str,
     /// The engine fallback row under CUDA (Windows: Auto / TensorRT / TensorRT-RTX), and its hover.
@@ -309,6 +310,8 @@ pub struct Strings {
     pub addon_trt_required: fn(&str) -> String,
     /// Unchecked while the add-on is loaded: TensorRT goes at the next start.
     pub addon_trt_remove_restart: &'static str,
+    /// Changed on an add-on that needs its update first: the change comes with the update.
+    pub addon_trt_after_update: &'static str,
     /// Checked while libaji is loaded without TensorRT: it's used after a restart.
     pub addon_trt_restart: &'static str,
     /// Settings → AI upscaling → Storage, shown when the add-on's files are in the shared pack
@@ -787,9 +790,13 @@ mod tests {
                 assert!(g("GPU NAME").contains("GPU NAME"), "{l:?}");
             }
             // The hints name the checkbox that installs TensorRT, as it's labelled.
-            for h in [t.upscale_native_only, t.upscale_native_only_dml, t.upscale_model_needs_trt, &(t.upscale_needs_trt)("G")] {
-                assert!(h.contains(t.addon_trt), "{l:?}: {h}");
+            assert!(t.upscale_trt_fix.contains(t.addon_trt), "{l:?}");
+            // ...and only that line does: a hand-made add-on has no checkbox to point at.
+            for h in [t.upscale_model_needs_trt, &(t.upscale_needs_trt)("G"), &(t.upscale_dml_needs_trt)("G")] {
+                assert!(!h.contains(t.addon_trt), "{l:?}: {h}");
             }
+            // TensorRT is optional, never "recommended".
+            assert!(!t.addon_trt_hint.to_lowercase().contains("recommend"), "{l:?}");
             // Same help shape as English, so no section silently goes missing.
             assert_eq!(t.help_sections.len(), en::EN.help_sections.len(), "{l:?}");
         }

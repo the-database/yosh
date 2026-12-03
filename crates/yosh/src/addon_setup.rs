@@ -232,6 +232,15 @@ pub fn tensorrt_declined(dir: &Path) -> bool {
         .is_some_and(|j| j.get("declined_tensorrt").and_then(|v| v.as_bool()) == Some(true))
 }
 
+/// What the add-on in `dir` has for *Include TensorRT*, once a setup-made install has finished
+/// (`None`: not installed, unfinished — no setup.json to go by yet — or put together by hand).
+pub fn trt_on_disk(dir: &Path) -> Option<crate::cuda::TrtOnDisk> {
+    (crate::addon::installed(dir) && !incomplete(dir) && runs_setup(dir)).then(|| crate::cuda::TrtOnDisk {
+        trt: crate::cuda::tensorrt_installed(dir),
+        declined: tensorrt_declined(dir),
+    })
+}
+
 /// Whether yosh can run setup in `dir`: the add-on is a mangajanai install (not put together by
 /// hand), or not installed yet.
 pub fn runs_setup(dir: &Path) -> bool {
@@ -726,6 +735,49 @@ mod tests {
     }
 
     #[test]
+    fn setup_gets_the_boxs_tensorrt_choice_by_gpu() {
+        if std::env::var_os("YOSH_ADDON_MIRROR").is_some() {
+            return;
+        }
+        use crate::cuda::{TrtOnDisk, tensorrt_box, tensorrt_need};
+        let last = |on: bool| setup_args(Path::new("addon"), true, false, Some(on)).pop().unwrap().to_string_lossy().into_owned();
+        let gpu = |cc| vec![("GPU".to_string(), cc)];
+        // a fresh install on an RTX 30 or newer: unticked, and setup is told so
+        let new = tensorrt_need(&gpu((8, 6)), cfg!(windows));
+        assert!(!tensorrt_box(None, None, &new).on);
+        assert_eq!(last(tensorrt_box(None, None, &new).on), "--no-tensorrt");
+        // an RTX 20 alone: ticked (locked on Linux)
+        let old = tensorrt_need(&gpu((7, 5)), cfg!(windows));
+        assert_eq!(last(tensorrt_box(None, None, &old).on), "--tensorrt");
+        assert!(tensorrt_box(None, None, &tensorrt_need(&gpu((7, 5)), false)).locked);
+        // an add-on that has TensorRT keeps it on an update or *Install for this GPU*
+        let has = Some(TrtOnDisk { trt: true, declined: false });
+        assert_eq!(last(tensorrt_box(None, has, &new).on), "--tensorrt");
+    }
+
+    #[test]
+    fn an_unfinished_install_keeps_the_users_tensorrt_choice() {
+        let dir = std::env::temp_dir().join(format!("yosh-addon-trt-sync-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let need = crate::cuda::tensorrt_need(&[("RTX 2080".to_string(), (7, 5))], true);
+        // libaji and mangajanai unpacked, setup not done: no record, no setup.json
+        std::fs::write(dir.join(if cfg!(windows) { "aji.dll" } else { "libaji.so" }), b"x").unwrap();
+        std::fs::write(dir.join(PROGRAM), b"x").unwrap();
+        assert!(incomplete(&dir));
+        assert_eq!(trt_on_disk(&dir), None, "an unfinished install says nothing");
+        // so the retry keeps the unticked box rather than the GPU's default
+        assert!(!crate::cuda::tensorrt_box(Some(false), trt_on_disk(&dir), &need).on);
+        // finished, having left TensorRT out: the add-on says so, and the choice is applied
+        std::fs::write(dir.join(RECORD), br#"{"cli":"v0.10.0"}"#).unwrap();
+        std::fs::write(dir.join("setup.json"), br#"{"declined_tensorrt":true}"#).unwrap();
+        let disk = trt_on_disk(&dir).expect("finished");
+        assert!(disk.declined && disk.applied(false, None));
+        assert!(!crate::cuda::tensorrt_box(None, Some(disk), &need).on);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn features_come_from_the_help_text() {
         // MangaJaNaiCLI v0.10.0's setup lines
         let help = "  mangajanai setup [--no-models] [--check]\n  --no-tensorrt: leave TensorRT out\n  --store --app-id ID --app-path EXE";
@@ -881,7 +933,8 @@ fn store_addon_end_to_end() {
             assert!(crate::profiles::model_installed(&dirs, m), "{m} not found");
         }
     }
-    let rx = crate::addon::start(dir.clone(), crate::config::UpscaleChoice::default(), rules, Arc::new(|| {}));
+    let trt = crate::addon::TrtStart { has_trt: crate::cuda::tensorrt_installed(&dir), trt_fix: true };
+    let rx = crate::addon::start(dir.clone(), crate::config::UpscaleChoice::default(), trt, rules, Arc::new(|| {}));
     match rx.recv().expect("upscaler thread") {
         Ok(r) => eprintln!("upscaler running on {}", r.device),
         Err(e) => panic!("upscaler: {e}"),
@@ -915,7 +968,8 @@ fn setup_for_gpus_end_to_end() {
     let dir = PathBuf::from(std::env::var_os("YOSH_TEST_ADDON_DIR").expect("YOSH_TEST_ADDON_DIR"));
     assert!(needs_setup_for_gpus(&dir), "the record should look like another GPU's");
     let before = installed_release(&dir);
-    let job = start(dir.clone(), Mode::SetupOnly, !tensorrt_declined(&dir), Arc::new(|| {}));
+    let tensorrt = trt_on_disk(&dir).is_some_and(|d| d.on(false));
+    let job = start(dir.clone(), Mode::SetupOnly, tensorrt, Arc::new(|| {}));
     loop {
         match job.rx.recv().expect("install thread") {
             Event::Progress(p) => eprintln!("{p:?}"),

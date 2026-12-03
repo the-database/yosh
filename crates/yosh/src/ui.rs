@@ -112,16 +112,13 @@ pub struct UiState {
     pub addon_present: bool,
     pub upscale_choice: crate::config::UpscaleChoice,
     pub upscale_native: bool,
-    /// TensorRT is installed: without it the native kernels are all CUDA has, so their
-    /// switch is on and disabled.
-    pub upscale_has_trt: bool,
+    /// An NVIDIA GPU without TensorRT: the native kernels are all CUDA has, so their switch is
+    /// on and disabled.
+    pub upscale_native_locked: bool,
     pub upscale_status: String,
     /// "TensorRT-RTX failed (…); using TensorRT (or DirectML) instead", "Using DirectML: …
     /// needs TensorRT", or empty.
     pub upscale_notice: String,
-    /// CUDA runs on the native kernels alone: what happens to a model they can't run (empty:
-    /// not the case).
-    pub upscale_native_only: String,
     /// The add-on's optional TensorRT (`None`: hidden — no NVIDIA GPU that could use it, or an
     /// add-on put together by hand).
     pub addon_trt: Option<AddonTrtView>,
@@ -1360,9 +1357,9 @@ fn settings_window(ctx: &egui::Context, st: &mut UiState) {
                 // Native kernels: an escape hatch to TensorRT engines (DirectML has none).
                 // Without TensorRT they're all CUDA has, so the switch stays on.
                 if st.upscale && st.upscale_choice.backend != crate::config::UpscaleBackend::DirectMl {
-                    let mut native = st.upscale_native || !st.upscale_has_trt;
-                    let hint = if st.upscale_has_trt { t.upscale_native_hint } else { t.upscale_native_needs_trt };
-                    let r = ui.add_enabled(st.upscale_has_trt, egui::Checkbox::new(&mut native, t.upscale_native));
+                    let mut native = st.upscale_native || st.upscale_native_locked;
+                    let hint = if st.upscale_native_locked { t.upscale_native_needs_trt } else { t.upscale_native_hint };
+                    let r = ui.add_enabled(!st.upscale_native_locked, egui::Checkbox::new(&mut native, t.upscale_native));
                     if r.on_hover_text(hint).on_disabled_hover_text(hint).changed() {
                         st.req_set_upscale_native = Some(native);
                     }
@@ -1385,9 +1382,6 @@ fn settings_window(ctx: &egui::Context, st: &mut UiState) {
                             .small()
                             .color(egui::Color32::from_rgb(220, 180, 100)),
                     );
-                }
-                if st.upscale && !st.upscale_native_only.is_empty() {
-                    ui.label(egui::RichText::new(&st.upscale_native_only).weak().small());
                 }
             }
             ui.label(egui::RichText::new(t.upscale_hint).weak().small());
