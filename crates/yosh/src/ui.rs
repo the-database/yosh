@@ -27,6 +27,18 @@ pub enum AddonView {
     Running { text: String, frac: f32 },
 }
 
+/// Settings → AI upscaling → *Include TensorRT*: the add-on's optional TensorRT
+/// (`addon_setup.rs`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AddonTrtView {
+    /// Checked: the add-on includes TensorRT (or will, once installed).
+    pub on: bool,
+    /// It can be changed now: no install or move runs, and it isn't required here.
+    pub enabled: bool,
+    /// Lines under it: why a GPU here needs it, a removal waiting for the next start, a restart.
+    pub notes: Vec<String>,
+}
+
 /// Settings → AI upscaling → Storage: where the shared pack store is (`addon_store.rs`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StorageView {
@@ -98,11 +110,18 @@ pub struct UiState {
     /// An add-on is installed (by yosh, completely, or by hand): only then are the
     /// on/off, backend and profile controls shown.
     pub addon_present: bool,
-    pub upscale_backend: crate::config::UpscaleBackend,
+    pub upscale_choice: crate::config::UpscaleChoice,
     pub upscale_native: bool,
+    /// An NVIDIA GPU without TensorRT: the native kernels are all CUDA has, so their switch is
+    /// on and disabled.
+    pub upscale_native_locked: bool,
     pub upscale_status: String,
-    /// "TensorRT-RTX failed (…); using TensorRT (or DirectML) instead", or empty.
+    /// "TensorRT-RTX failed (…); using TensorRT (or DirectML) instead", "Using DirectML: …
+    /// needs TensorRT", or empty.
     pub upscale_notice: String,
+    /// The add-on's optional TensorRT (`None`: hidden — no NVIDIA GPU that could use it, or an
+    /// add-on put together by hand).
+    pub addon_trt: Option<AddonTrtView>,
     /// Native GPU kernels (`addon::native_text`): the status line's hover (one line per
     /// model), the models not on them with why (shown under the status), and the AI chip's
     /// line ("{device} · {summary}"; empty: nothing to say).
@@ -174,8 +193,10 @@ pub struct UiState {
     /// AI-upscaling panel requests: the on/off switch, a backend pick, and "open
     /// the add-on folder".
     pub req_set_upscale: Option<bool>,
-    pub req_set_upscale_backend: Option<crate::config::UpscaleBackend>,
+    pub req_set_upscale_backend: Option<crate::config::UpscaleChoice>,
     pub req_set_upscale_native: Option<bool>,
+    /// *Include TensorRT* was ticked or cleared.
+    pub req_set_addon_tensorrt: Option<bool>,
     pub req_open_addon_folder: bool,
     /// Install (or update) the add-on, and cancel a running install.
     pub req_addon_install: bool,
@@ -1309,26 +1330,37 @@ fn settings_window(ctx: &egui::Context, st: &mut UiState) {
                         use crate::config::UpscaleBackend as B;
                         ui.separator();
                         let choices: &[(B, &str)] = if cfg!(windows) {
-                            &[
-                                (B::Auto, t.auto),
-                                (B::DirectMl, "DirectML"),
-                                (B::TensorRt, "TensorRT"),
-                                (B::TensorRtRtx, "TensorRT-RTX"),
-                            ]
+                            &[(B::Auto, t.auto), (B::Cuda, "CUDA"), (B::DirectMl, "DirectML")]
                         } else {
-                            &[(B::Auto, t.auto), (B::TensorRt, "TensorRT")]
+                            &[(B::Auto, t.auto), (B::Cuda, "CUDA")]
                         };
                         for &(b, text) in choices {
-                            if ui.selectable_label(st.upscale_backend == b, text).clicked() {
-                                st.req_set_upscale_backend = Some(b);
+                            if ui.selectable_label(st.upscale_choice.backend == b, text).clicked() {
+                                st.req_set_upscale_backend = Some(crate::config::UpscaleChoice { backend: b, ..st.upscale_choice });
                             }
                         }
                     }
                 });
+                // CUDA's engines for the models its native kernels can't run (Windows: Linux has
+                // TensorRT alone).
+                if st.upscale && cfg!(windows) && st.upscale_choice.backend == crate::config::UpscaleBackend::Cuda {
+                    use crate::config::CudaFallback as F;
+                    ui.horizontal(|ui| {
+                        ui.label(t.upscale_engine_fallback).on_hover_text(t.upscale_engine_fallback_hint);
+                        for (f, text) in [(F::Auto, t.auto), (F::TensorRt, "TensorRT"), (F::TensorRtRtx, "TensorRT-RTX")] {
+                            if ui.selectable_label(st.upscale_choice.fallback == f, text).clicked() {
+                                st.req_set_upscale_backend = Some(crate::config::UpscaleChoice { fallback: f, ..st.upscale_choice });
+                            }
+                        }
+                    });
+                }
                 // Native kernels: an escape hatch to TensorRT engines (DirectML has none).
-                if st.upscale && st.upscale_backend != crate::config::UpscaleBackend::DirectMl {
-                    let mut native = st.upscale_native;
-                    if ui.checkbox(&mut native, t.upscale_native).on_hover_text(t.upscale_native_hint).changed() {
+                // Without TensorRT they're all CUDA has, so the switch stays on.
+                if st.upscale && st.upscale_choice.backend != crate::config::UpscaleBackend::DirectMl {
+                    let mut native = st.upscale_native || st.upscale_native_locked;
+                    let hint = if st.upscale_native_locked { t.upscale_native_needs_trt } else { t.upscale_native_hint };
+                    let r = ui.add_enabled(!st.upscale_native_locked, egui::Checkbox::new(&mut native, t.upscale_native));
+                    if r.on_hover_text(hint).on_disabled_hover_text(hint).changed() {
                         st.req_set_upscale_native = Some(native);
                     }
                 }
@@ -1386,6 +1418,16 @@ fn settings_window(ctx: &egui::Context, st: &mut UiState) {
                             st.req_addon_cancel = true;
                         }
                     });
+                }
+            }
+            if let Some(v) = st.addon_trt.clone() {
+                let mut on = v.on;
+                let r = ui.add_enabled(v.enabled, egui::Checkbox::new(&mut on, t.addon_trt));
+                if r.on_hover_text(t.addon_trt_hint).on_disabled_hover_text(t.addon_trt_hint).changed() {
+                    st.req_set_addon_tensorrt = Some(on);
+                }
+                for note in &v.notes {
+                    ui.label(egui::RichText::new(note).weak().small());
                 }
             }
             if !st.addon_error.is_empty() {

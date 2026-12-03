@@ -240,16 +240,37 @@ scripts/flipbench.ps1 -Base <ref> -Book "<book>" [-LibraryRoot "<dir>"]         
   model the apps ship by default needs them (only the optional fp32 IllustrationJaNai DAT2/HAT_L exports use
   FP32 GEMMs, and a failing model falls back to TensorRT per model). Not on the data-center parts
   TensorRT-RTX doesn't support (8.0, 9.0, 10.0); the explicit choice runs it on any GPU. Skipping it
-  (not installed, older GPU, device list failed) is silent. Auto off Windows is TensorRT only.
-  The image ABI has no fallback of its own, so `start_blocking` tries TensorRT (Auto: then DirectML) when it can't start, and
+  (not installed, older GPU, device list failed) is silent. Auto off Windows is CUDA only.
+  Under CUDA on Windows the *engine fallback* (`upscale_cuda_fallback`: auto, tensorrt,
+  tensorrt_rtx) picks the engines: Auto tries TensorRT-RTX first as above, TensorRT never does.
+  The image ABI has no fallback of its own, so `start_blocking` tries CUDA (Auto: then DirectML) when it can't start, and
   `AjiUpscaler` retries a model on a lazily opened TensorRT context when it fails to load or build
   (the other models stay on TensorRT-RTX), except when it ran out of GPU memory
   (`yosh_image::aji::is_out_of_memory`, libaji's "out of GPU memory" message): a second CUDA context
   and another copy of the model would only need more, and the fallback would hide the reason. Either fallback shows as a warning under the Settings status
   and in the AI chip's tooltip (`addon::Running::fallback`, `Upscaler::fallback`), and MangaJaNaiCLI
-  prints a `BACKEND_FALLBACK` line that MangaJaNaiConverterGui shows in its status bar. Stored as `upscale_backend: "tensorrt"` +
-  `upscale_tensorrt_rtx: true` (`Settings::upscale_choice`), never as its own token: an older yosh
-  fails the whole state.json parse on an unknown token, which would reset every setting.
+  prints a `BACKEND_FALLBACK` line that MangaJaNaiConverterGui shows in its status bar. CUDA is stored as
+  `upscale_backend: "tensorrt"` (reads "cuda" too) and the engine fallback as a plain string, with a
+  TensorRT-RTX choice mirrored into `upscale_tensorrt_rtx: true` (`Settings::upscale_choice` /
+  `set_upscale_choice`; a state.json from before the fallback migrates from that flag), never as new
+  enum tokens: an older yosh fails the whole state.json parse on an unknown token, which would reset
+  every setting.
+- **CUDA without TensorRT** (`cuda.rs`): TensorRT is an optional part of the add-on (setup's
+  `--no-tensorrt`, recorded as `declined_tensorrt` in setup.json). The CUDA backend is libaji's
+  `AJI_IMG_TENSORRT`, which (v0.35.1+) falls back to its native kernels alone (`aji_cuda`) when
+  TensorRT can't load: compute 8.0+ only. `CudaState` per GPU: Full (TensorRT installed, 7.5+),
+  NativeOnly (8.0+ without it), NeedsTensorRt (7.5 without it), TooOld (< 7.5), NoNvidia.
+  `addon::pick_device` skips GPUs CUDA can't run on and says why (Auto goes on to DirectML and
+  names the GPUs that need TensorRT). On NativeOnly a model the native kernels can't run
+  (`yosh_image::aji::is_native_unsupported`) runs on DirectML under Auto on Windows (a per-model
+  fallback, `AjiUpscaler::with_directml_fallback`), else fails naming TensorRT as the fix.
+  TensorRT counts as installed only with `nvinfer_11.dll` / `libnvinfer.so.11` in the runtime
+  pack, beside libaji, or (Linux only) on the system (`tensorrt_installed`): libaji loads
+  TensorRT's DLLs with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | DEFAULT_DIRS`, not PATH, so a Windows
+  PATH TensorRT doesn't count. Without it the native kernels are forced on, and on a machine
+  with an NVIDIA GPU their switch is locked. "Turn on *Include TensorRT*" is only appended
+  (`upscale_trt_fix`, `AjiUpscaler::with_trt_fix`, `addon::TrtStart`) where yosh installed the
+  add-on: a hand-made one has no such checkbox.
 - **GPU memory is given back while idle** (`Upscaler::release_gpu`, libaji >= v0.24.0's
   `aji_img_release_device`): `AjiUpscaler` closes its models and contexts and frees the device —
   on TensorRT/TensorRT-RTX that drops the CUDA context the runtime would keep until exit (an RTX 5090
@@ -262,7 +283,7 @@ scripts/flipbench.ps1 -Base <ref> -Book "<book>" [-LibraryRoot "<dir>"]         
   process-wide lock (`sr::aji`), since a device reset must not overlap another context opening.
   Manual test: `release_gpu_frees_the_device_and_reloads` (`--ignored`, `--features sr`, Windows;
   `YOSH_TEST_ADDON` = an add-on folder, `YOSH_TEST_BACKEND`).
-- **Native kernels** (libaji >= 0.29.0, TensorRT/TensorRT-RTX; setting `upscale_native`, off =
+- **Native kernels** (libaji >= 0.29.0, CUDA/TensorRT-RTX; setting `upscale_native`, off =
   `AJI_NATIVE=off` via `addon::set_native_kernels`): at each model load libaji logs (info)
   `native kernels: <model> (<what>)` or `native kernels not used for <model>: <why>; using ...`.
   `sr::aji`'s contexts keep those lines instead of printing them; each load takes the one about
@@ -272,7 +293,7 @@ scripts/flipbench.ps1 -Base <ref> -Book "<book>" [-LibraryRoot "<dir>"]         
   for k of n models`, `· native kernels not used` or `· native kernels off` (`addon::native_text`),
   with each model on its hover and the ones not on them, with libaji's reason, under it; the AI
   chip's tooltip says the same. DirectML: nothing. A fitted engine's line only goes to stderr.
-- UI: Settings → AI upscaling (on/off, Auto = TensorRT-RTX if suited, then TensorRT, then DirectML; TensorRT-RTX on Windows); top-bar "AI" chip +
+- UI: Settings → AI upscaling (on/off; backend Auto = TensorRT-RTX if suited, then CUDA, then DirectML; CUDA; DirectML on Windows; engine fallback under CUDA on Windows; *Include TensorRT*); top-bar "AI" chip +
   corner spinner (`Reader::sr_view_state`; right-click = profile menu); key `U` = per-book switch; info overlay "AI model" row.
 - **Installing it (`addon_setup.rs`):** Settings → AI upscaling → *Install the add-on* makes the add-on
   folder a MangaJaNaiCLI install: it downloads the `mangajanai` release archive pinned in `CLI_VERSION` /
@@ -293,10 +314,21 @@ scripts/flipbench.ps1 -Base <ref> -Book "<book>" [-LibraryRoot "<dir>"]         
   release opens the PR here (`bump-pins.yml` runs `scripts/bump_pins.py mangajanai-cli <tag>`,
   which updates `CLI_VERSION` and both `CLI_ASSET` pins from the downloaded archives). `YOSH_ADDON_ARCHIVE=<archive>`
   installs from a local MangaJaNaiCLI build instead (not pin-checked); `install_end_to_end` is the
-  manual whole-install test (`--ignored`).
+  manual whole-install test (`--ignored`; `YOSH_TEST_NO_TENSORRT=1` installs without TensorRT).
+  *Include TensorRT* passes `--tensorrt` / `--no-tensorrt` to setup, always explicitly, when its
+  `--help` lists them (`Features`). The box (`cuda::tensorrt_box`): the user's change not yet
+  applied (`addon_tensorrt`, `Some` until the add-on has it), else what a finished add-on has
+  (`addon_setup::trt_on_disk`: declined → off, TensorRT installed → on; `None` for an unfinished
+  install, so its retry keeps the choice), else the GPUs' default: off when any NVIDIA GPU is 8.0+
+  (TensorRT is then only for custom models the native kernels can't run), on when the NVIDIA GPUs
+  are all 7.5, locked on there on Linux (setup refuses the decline). Never call it recommended.
+  Adding TensorRT runs setup at once (libaji, which never retries a backend load, uses it after a
+  restart, and `upscale_has_trt` stays false until then); removing it while libaji is loaded waits
+  for the next start (`State::trt_change_due`). On an add-on that needs its Update the change
+  waits for the Update; it never starts one.
 - **Shared pack store:**
   - An installed (not portable) yosh runs setup with `--store --app-id yosh-addon --app-path
-    <the add-on's mangajanai>`, when the add-on's mangajanai has it (`supports_store`).
+    <the add-on's mangajanai>`, when the add-on's mangajanai has it (`Features::store`).
     TensorRT, its GPU files, TensorRT-RTX and the models then live once per user in
     `%LOCALAPPDATA%\the-database\aji` (aji-runtime), shared with MangaJaNaiCLI and the other apps.
     An older add-on's matching files move there instead of downloading again.

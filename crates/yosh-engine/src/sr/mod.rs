@@ -24,6 +24,17 @@ pub mod rules;
 #[cfg(feature = "sr")]
 pub mod aji;
 
+/// A model that fell back from the backend its upscaler opened on ([`Upscaler::fallback`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SrFallback {
+    /// The backend that failed ("TensorRT-RTX", "CUDA").
+    pub from: &'static str,
+    /// The backend that runs the model instead ("TensorRT", "DirectML").
+    pub to: &'static str,
+    /// "<model>: <why>".
+    pub why: String,
+}
+
 /// What an [`Upscaler`] made of one request.
 pub enum SrOutcome {
     /// Upscaled by `scale` (both axes) with `model`: `pixels` has the input's
@@ -94,10 +105,10 @@ pub trait Upscaler: Send + Sync {
     /// new rules no longer pick ([`crate::reader::Reader::upscaler_rules_changed`]).
     fn set_rules(&self, _rules: Vec<rules::SrRule>) {}
 
-    /// Set once a model fell back from the backend it was opened on
-    /// (TensorRT-RTX) to TensorRT: "<model>: <why>", for the first one. The
-    /// shell shows it, so a fallback isn't only a log line.
-    fn fallback(&self) -> Option<String> {
+    /// Set once a model fell back from the backend it was opened on: TensorRT-RTX to
+    /// TensorRT, or CUDA without TensorRT to DirectML (Auto on Windows, for a model the native
+    /// kernels can't run). The first one; the shell shows it, so a fallback isn't only a log line.
+    fn fallback(&self) -> Option<SrFallback> {
         None
     }
 

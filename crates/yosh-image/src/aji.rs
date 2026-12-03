@@ -46,6 +46,12 @@ const STATE_BUILDING: c_int = 1;
 /// Inference backend (`enum aji_img_backend`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Backend {
+    /// The CUDA backend (`AJI_IMG_TENSORRT`): libaji's native CUDA kernels for the models
+    /// they run, TensorRT engines for the rest. Without TensorRT, libaji (v0.35.1+) serves it
+    /// from `aji_cuda` alone (native kernels only, compute capability 8.0+, the NVIDIA driver
+    /// and nothing else), and a model the kernels can't run fails to load
+    /// ([`is_native_unsupported`]). libaji's explicit `AJI_IMG_CUDA` (6) isn't a variant here:
+    /// this value covers it and keeps working with an older libaji.
     #[default]
     TensorRt = 1,
     /// Windows only.
@@ -72,6 +78,56 @@ impl Backend {
     pub fn is_cuda(self) -> bool {
         matches!(self, Backend::TensorRt | Backend::TensorRtRtx)
     }
+
+    /// The name an app shows for what upscales: "CUDA" ([`Backend::TensorRt`]: the native
+    /// kernels, TensorRT engines for the rest), "CUDA (TensorRT-RTX)", "DirectML". Logs, engine
+    /// builds and the memory records keep [`Backend::label`].
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Backend::TensorRt => "CUDA",
+            Backend::DirectMl => "DirectML",
+            Backend::TensorRtRtx => "CUDA (TensorRT-RTX)",
+        }
+    }
+}
+
+/// Whether a model's load error is libaji's for a model its native kernels can't run on the CUDA
+/// backend without TensorRT (`aji_cuda`, libaji v0.35.1+): "the native kernels can't run this
+/// model (...) and this backend (aji_cuda) has no TensorRT". Installing TensorRT fixes it; any
+/// other error (a file that can't be read, say) is the model's own.
+pub fn is_native_unsupported(err: &str) -> bool {
+    err.contains("the native kernels can't run this model") && err.contains("has no TensorRT")
+}
+
+/// Whether the system loader finds the library `name` (loaded and unloaded again): e.g. a
+/// system TensorRT's `libnvinfer.so.11`. On Windows this is the default DLL search, PATH
+/// included, which isn't where libaji looks for TensorRT's DLLs: don't use it for those.
+pub fn library_loads(name: &str) -> bool {
+    // SAFETY: only for vendor libraries whose initializers set up their own state.
+    unsafe { libloading::Library::new(name) }.is_ok()
+}
+
+/// libaji's reason in an [`is_native_unsupported`] error (the text in the parentheses after
+/// "can't run this model"), or `None` when it has none.
+pub fn native_unsupported_reason(err: &str) -> Option<&str> {
+    if !is_native_unsupported(err) {
+        return None;
+    }
+    let start = err.find("can't run this model (")? + "can't run this model (".len();
+    let mut depth = 1;
+    for (i, c) in err[start..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(err[start..start + i].trim()).filter(|r| !r.is_empty());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A device a backend can run on (`aji_img_device`).
@@ -691,7 +747,36 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use super::{fits, is_out_of_memory};
+    use super::{Backend, fits, is_native_unsupported, is_out_of_memory, native_unsupported_reason};
+
+    #[test]
+    fn native_unsupported_errors_are_told_apart_by_libajis_message() {
+        // aji_img_trt.cpp built without TensorRT (aji_cuda)
+        let e = "4x_Model: the native kernels can't run this model (not 3-channel (gray)), and this backend (aji_cuda) has no TensorRT";
+        assert!(is_native_unsupported(e));
+        assert_eq!(native_unsupported_reason(e), Some("not 3-channel (gray)"));
+        // Both halves of libaji's message: either alone is some other error.
+        for other in [
+            "out of GPU memory loading x",
+            "model not installed: a.onnx",
+            "x: can't read the file",
+            "m: the native kernels can't run this model (fp32)",
+            "aji_trt: has no TensorRT",
+        ] {
+            assert!(!is_native_unsupported(other), "{other}");
+            assert_eq!(native_unsupported_reason(other), None);
+        }
+        assert_eq!(native_unsupported_reason("m: the native kernels can't run this model (), and aji_cuda has no TensorRT"), None);
+    }
+
+    #[test]
+    fn the_cuda_backends_show_as_cuda() {
+        assert_eq!(Backend::TensorRt.display_name(), "CUDA");
+        assert_eq!(Backend::TensorRtRtx.display_name(), "CUDA (TensorRT-RTX)");
+        assert_eq!(Backend::DirectMl.display_name(), "DirectML");
+        // the labels the memory records and logs are keyed by stay
+        assert_eq!(Backend::TensorRt.label(), "TensorRT");
+    }
 
     #[test]
     fn out_of_memory_is_told_apart_by_libajis_messages() {
