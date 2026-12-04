@@ -301,6 +301,9 @@ impl ApplicationHandler for Shell {
                 self.flush_saves(true); // the App holding the view state is about to go
                 rebuild_book = Some(k);
             }
+            if let Some(app) = self.app.as_mut() {
+                app.drop_upscaler(); // its device release, off this thread
+            }
             self.app = None; // drops the old GPU context, Reader, decode pool + textures
             // fall through to the full build below.
         }
@@ -597,6 +600,11 @@ impl ApplicationHandler for Shell {
             // is still mid-inference; `resumed` makes a new upscaler anyway).
             if let Some(up) = &app.reader.upscaler {
                 up.release_gpu();
+            }
+            // A start still in flight would hold its GPU context all the while (no frame
+            // polls it): discard it, off this thread. `resumed` starts a new one.
+            if let Some(rx) = app.upscale_rx.take() {
+                std::thread::spawn(move || drop(rx));
             }
             // The LQ preview tier is the single biggest thing we hold (up to
             // `lq_cap` GPU textures for the whole volume) and the most rebuildable:

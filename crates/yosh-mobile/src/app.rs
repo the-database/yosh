@@ -372,7 +372,9 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.frame_waker.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(job());
+            // a panicking start still wakes the loop, which then turns the switch off
+            let up = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).ok().flatten();
+            let _ = tx.send(up);
             if let Some(w) = &wake {
                 w();
             }
@@ -386,7 +388,7 @@ impl App {
         let up = match rx.try_recv() {
             Ok(up) => up,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => None, // the start panicked
+            Err(TryRecvError::Disconnected) => None,
         };
         self.upscale_rx = None;
         match up {
@@ -403,15 +405,25 @@ impl App {
         self.window.request_redraw();
     }
 
+    /// Drop the upscaler and any start in flight (a finished one may wait in the channel) on a
+    /// worker: the last reference closes its models and frees the GPU device. The reader and
+    /// its pool let go of theirs first, so the worker's is the last (or the SR lane's, mid-page).
+    pub(crate) fn drop_upscaler(&mut self) {
+        let old = self.reader.upscaler.take();
+        if old.is_some() {
+            self.reader.set_upscaler(None);
+        }
+        let rx = self.upscale_rx.take();
+        if old.is_some() || rx.is_some() {
+            std::thread::spawn(move || drop((old, rx)));
+        }
+    }
+
     /// Hand the reader its upscaler (or none): upscaled pages revert in place without one,
     /// and the pages in reach are queued with one.
     fn install_upscaler(&mut self, up: Option<Arc<dyn Upscaler>>) {
-        let old = self.reader.upscaler.take();
+        self.drop_upscaler();
         self.reader.set_upscaler(up);
-        // The last reference closes its models and frees the GPU device: not on this thread.
-        if let Some(old) = old {
-            std::thread::spawn(move || drop(old));
-        }
         self.reader.invalidate_jobs();
         self.reader.prefetch();
         self.window.request_redraw();
@@ -1340,7 +1352,6 @@ impl App {
             if on {
                 self.start_upscaler();
             } else {
-                self.upscale_rx = None;
                 self.install_upscaler(None);
             }
             self.persist_view();
