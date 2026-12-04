@@ -933,6 +933,7 @@ impl Shell {
     /// point, so this takes effect in milliseconds rather than after the current decode.
     fn shed_for_background(&mut self) {
         let Some(app) = self.app.as_mut() else { return };
+        log::info!("background: parking the pool, dropping the upscaler and the LQ tier");
         app.reader.stop_fling();
         if let Some(pool) = &app.reader.pool {
             pool.park();
@@ -954,6 +955,7 @@ impl Shell {
     /// upscaler again if it's on, re-read the OS theme, and draw.
     fn back_to_foreground(&mut self) {
         let Some(app) = self.app.as_mut() else { return };
+        log::info!("foreground: unparking the pool, restarting the upscaler if it's on");
         if let Some(pool) = &app.reader.pool {
             pool.unpark();
         }
