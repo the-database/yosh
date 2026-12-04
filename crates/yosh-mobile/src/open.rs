@@ -290,6 +290,8 @@ fn attach_source(
     // A new pool starts wakerless: re-install the shell's callback or this book's
     // decodes would land without ever scheduling the frame that draws them.
     pool.set_waker(reader.waker.clone());
+    pool.set_upscaler(reader.upscaler.clone());
+    pool.set_sr_master_budget((reader.sr_master_mb as usize) << 20);
     reader.pool = Some(pool);
     reader.reset_volume_state();
     reader.rotation = 0; // each comic opens upright (mirrors the desktop shell)

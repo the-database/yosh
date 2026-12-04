@@ -736,6 +736,8 @@ pub(crate) fn options_popup(
     scroll_on: bool,
     theme: ThemePref,
     perf: PerfPref,
+    // AI upscaling on/off; `None` hides the row (the platform has none).
+    ai: Option<bool>,
     rotation: u8,
     set_dir: &mut Option<Direction>,
     set_layout: &mut Option<LayoutMode>,
@@ -751,6 +753,7 @@ pub(crate) fn options_popup(
     set_scroll: &mut Option<bool>,
     set_theme: &mut Option<ThemePref>,
     set_perf: &mut Option<PerfPref>,
+    set_ai: &mut Option<bool>,
     toggle_offset: &mut bool,
     rotate: &mut bool,
     // Status-bar height in points (the bars show while the popup is up).
@@ -1037,6 +1040,18 @@ pub(crate) fn options_popup(
                         .size(12.0)
                         .color(egui::Color32::from_white_alpha(150)),
                     );
+
+                    if let Some(on) = ai {
+                        ui.label(egui::RichText::new(t.ai_upscaling).strong());
+                        ui.horizontal(|ui| {
+                            if ui.selectable_label(on, egui::RichText::new(t.on).size(16.0)).clicked() {
+                                *set_ai = Some(true);
+                            }
+                            if ui.selectable_label(!on, egui::RichText::new(t.off).size(16.0)).clicked() {
+                                *set_ai = Some(false);
+                            }
+                        });
+                    }
                 });
             });
         });

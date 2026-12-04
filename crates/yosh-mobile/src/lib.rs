@@ -37,6 +37,7 @@ use yosh_engine::layout::Layout;
 use yosh_engine::page::{FitMode, PagePipeline};
 use yosh_engine::pool::{DecodePool, Waker};
 use yosh_engine::reader::{Budget, DeviceTier, Direction, Reader, Viewport};
+use yosh_engine::sr::Upscaler;
 use yosh_engine::source::{is_image_ext, FolderSource, PageSource, SevenzSource, ZipSource};
 // RAR/CBR is gated behind the off-by-default `rar` feature (Linux/CI builds only —
 // see Cargo.toml). The engine only exposes `RarSource` when its `rar` feature is on.

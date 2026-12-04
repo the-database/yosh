@@ -32,6 +32,17 @@ pub trait Platform: 'static {
     fn take_opened(&self) -> Option<String> {
         None
     }
+    /// Whether [`Platform::upscaler`] can provide AI upscaling here; shows the settings row.
+    /// Default: no.
+    fn can_upscale(&self) -> bool {
+        false
+    }
+    /// An AI upscaler ([`yosh_engine::sr`]) for the reader, made when the user turns upscaling
+    /// on (or at launch with it on); `waker` schedules a frame when a model becomes ready.
+    /// `None`: it couldn't start (already logged). Default: none.
+    fn upscaler(&self, _waker: Option<Waker>) -> Option<Arc<dyn Upscaler>> {
+        None
+    }
     /// Resolve a picked document's key on this thread and return the job that
     /// reads it. `None` = it couldn't be opened (already logged).
     fn open_picked(&self, key: &str) -> Option<PickedJob>;

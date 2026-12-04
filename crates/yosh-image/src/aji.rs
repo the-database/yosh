@@ -62,6 +62,10 @@ pub enum Backend {
     /// rejects it ([`Aji::devices`] errors), and there is no automatic fallback:
     /// callers retry on [`Backend::TensorRt`] themselves.
     TensorRtRtx = 3,
+    /// libaji's native kernels on Metal (`AJI_IMG_METAL`, macOS and iPadOS): `aji_metal`, which
+    /// implements the image ABI itself, so [`Aji::load`] can open it directly where no libaji
+    /// dispatcher is installed (iPadOS bundles it).
+    Metal = 5,
 }
 
 impl Backend {
@@ -71,6 +75,7 @@ impl Backend {
             Backend::TensorRt => "TensorRT",
             Backend::DirectMl => "DirectML",
             Backend::TensorRtRtx => "TensorRT-RTX",
+            Backend::Metal => "Metal",
         }
     }
 
@@ -87,6 +92,7 @@ impl Backend {
             Backend::TensorRt => "CUDA",
             Backend::DirectMl => "DirectML",
             Backend::TensorRtRtx => "CUDA (TensorRT-RTX)",
+            Backend::Metal => "Metal",
         }
     }
 }
@@ -321,10 +327,15 @@ struct LibInner {
 pub struct Aji(Arc<LibInner>);
 
 impl Aji {
-    /// Load `aji.dll` (Windows) / `libaji.so` from `dir`. Its backends and their
-    /// runtime libraries are found next to it, and loaded only when a context for
-    /// that backend is opened.
+    /// Load `aji.dll` (Windows) / `libaji.so` / `libaji.dylib` (Apple) from `dir`. Its
+    /// backends and their runtime libraries are found next to it, and loaded only when a
+    /// context for that backend is opened. On Apple, without a dispatcher, `libaji_metal.dylib`
+    /// (the Metal backend, which implements the same ABI) is loaded in its place.
     pub fn load(dir: &Path) -> Result<Self, String> {
+        if cfg!(target_vendor = "apple") {
+            let disp = dir.join("libaji.dylib");
+            return Self::load_file(&if disp.is_file() { disp } else { dir.join("libaji_metal.dylib") });
+        }
         Self::load_file(&dir.join(if cfg!(windows) { "aji.dll" } else { "libaji.so" }))
     }
 
