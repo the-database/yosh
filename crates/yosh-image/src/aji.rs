@@ -62,6 +62,9 @@ pub enum Backend {
     /// rejects it ([`Aji::devices`] errors), and there is no automatic fallback:
     /// callers retry on [`Backend::TensorRt`] themselves.
     TensorRtRtx = 3,
+    /// libaji's native kernels on Vulkan (`AJI_IMG_VULKAN`, `aji_vk`): Linux and Android GPUs
+    /// without the CUDA path. Android ships it in the APK.
+    Vulkan = 4,
     /// libaji's native kernels on Metal (`AJI_IMG_METAL`, macOS and iPadOS): `aji_metal`, which
     /// implements the image ABI itself, so [`Aji::load`] can open it directly where no libaji
     /// dispatcher is installed (iPadOS bundles it).
@@ -75,6 +78,7 @@ impl Backend {
             Backend::TensorRt => "TensorRT",
             Backend::DirectMl => "DirectML",
             Backend::TensorRtRtx => "TensorRT-RTX",
+            Backend::Vulkan => "Vulkan",
             Backend::Metal => "Metal",
         }
     }
@@ -92,6 +96,7 @@ impl Backend {
             Backend::TensorRt => "CUDA",
             Backend::DirectMl => "DirectML",
             Backend::TensorRtRtx => "CUDA (TensorRT-RTX)",
+            Backend::Vulkan => "Vulkan",
             Backend::Metal => "Metal",
         }
     }

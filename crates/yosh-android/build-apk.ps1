@@ -48,6 +48,17 @@ foreach ($a in $abis) {
     & $strip "$d\libyosh_android.so"
 }
 
+# --- 2a. AI upscaling, when staged -------------------------------------------
+# stage-upscale.ps1 fills the gitignored upscale/: libaji (arm64 only) and the models
+# (assets/, added in step 3 stored uncompressed; the app copies them out to its data
+# dir). Without it the APK has no upscaler and shows no AI setting.
+$up = "$proj\upscale"
+$upscale = Test-Path "$up\lib"
+if ($upscale) {
+    Copy-Item "$up\lib\*.so" "$out\stage\lib\arm64-v8a\"
+    Write-Host "AI upscaling: $(@(Get-ChildItem "$up\assets\upscale-models" -Filter *.onnx).Count) models"
+}
+
 # --- 2b. compile + dex the Java SAF bridge -> stage/classes.dex --------------
 $classes = "$out\classes"
 New-Item -ItemType Directory -Force $classes | Out-Null
@@ -70,6 +81,8 @@ if ($LASTEXITCODE) { throw "aapt2 compile failed" }
 if ($LASTEXITCODE) { throw "aapt2 link failed" }
 & "$JDK\bin\jar.exe" uf "$out\base.apk" -C "$out\stage" lib
 & "$JDK\bin\jar.exe" uf "$out\base.apk" -C "$out\stage" classes.dex
+# jar, not aapt2 -A: aapt2 on Windows stores asset paths with backslashes
+if ($upscale) { & "$JDK\bin\jar.exe" uf0 "$out\base.apk" -C "$up" assets }
 & "$BT\zipalign.exe" -f 4 "$out\base.apk" "$out\aligned.apk"
 if (-not (Test-Path "$proj\debug.keystore")) {
     & "$JDK\bin\keytool.exe" -genkeypair -keystore "$proj\debug.keystore" -alias ad -keyalg RSA `

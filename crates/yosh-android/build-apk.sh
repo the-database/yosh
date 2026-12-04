@@ -110,6 +110,14 @@ for entry in "${abis[@]}"; do
   "$STRIP" "$d/libyosh_android.so"
 done
 
+# --- 2a. AI upscaling, when staged -------------------------------------------
+# stage-upscale.ps1 fills the gitignored upscale/: libaji (arm64 only) and the models
+# (assets/, added in step 3 stored uncompressed; the app copies them out to its data
+# dir). Without it the APK has no upscaler and shows no AI setting.
+if [ -d "$proj/upscale/lib" ]; then
+  cp "$proj"/upscale/lib/*.so "$out/stage/lib/arm64-v8a/"
+fi
+
 # --- 2b. compile + dex the Java SAF bridge -> stage/classes.dex --------------
 classes="$out/classes"
 mkdir -p "$classes"
@@ -129,6 +137,9 @@ mapfile -t classFiles < <(find "$classes" -name '*.class')
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME"
 "$JDK/bin/jar" uf "$out/base.apk" -C "$out/stage" lib
 "$JDK/bin/jar" uf "$out/base.apk" -C "$out/stage" classes.dex
+if [ -d "$proj/upscale/lib" ]; then
+  "$JDK/bin/jar" uf0 "$out/base.apk" -C "$proj/upscale" assets
+fi
 "$BT/zipalign" -f 4 "$out/base.apk" "$out/aligned.apk"
 
 # Signing: a real keystore from env, else a throwaway debug key (local only).
