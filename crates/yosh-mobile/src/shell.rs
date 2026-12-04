@@ -136,6 +136,8 @@ pub struct Shell {
     /// keeps its App across a resume ([`Platform::rebuild_on_resume`] false) has shed its
     /// memory and draws nothing.
     pub(crate) backgrounded: bool,
+    /// A message on screen (a failed open or import) and when it goes away.
+    pub(crate) notice: Option<(String, Instant)>,
 }
 
 impl Shell {
@@ -237,9 +239,13 @@ impl Shell {
             parked_source: None,
             status_bar_px: None,
             backgrounded: false,
+            notice: None,
         }
     }
 }
+
+/// How long a notice stays on screen.
+const NOTICE_TIME: Duration = Duration::from_secs(5);
 
 impl ApplicationHandler for Shell {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -588,9 +594,20 @@ impl ApplicationHandler for Shell {
         window.request_redraw();
     }
 
-    /// The AI upscaler's idle release, as on desktop: wake at its deadline with no frame.
+    /// The AI upscaler's idle release, as on desktop: wake at its deadline with no frame;
+    /// and the notice's expiry.
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let deadline = self.app.as_ref().and_then(|a| a.sr_idle_release(Instant::now()));
+        let now = Instant::now();
+        if let Some((_, until)) = &self.notice
+            && *until <= now
+        {
+            self.notice = None;
+            if let Some(app) = self.app.as_ref() {
+                app.window.request_redraw();
+            }
+        }
+        let sr = self.app.as_ref().and_then(|a| a.sr_idle_release(now));
+        let deadline = [sr, self.notice.as_ref().map(|n| n.1)].into_iter().flatten().min();
         event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 
@@ -676,6 +693,8 @@ impl ApplicationHandler for Shell {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
+                // the bars' height follows rotation and window size (iPhone, Stage Manager)
+                self.status_bar_px = None;
                 if let Some(app) = self.app.as_mut() {
                     app.config.width = size.width.max(1);
                     app.config.height = size.height.max(1);
@@ -711,18 +730,21 @@ impl ApplicationHandler for Shell {
                 } else if let Some(uri) = self.platform.take_opened() {
                     self.open_handed(&uri);
                 }
+                if let Some(e) = self.platform.take_error() {
+                    self.show_notice(e);
+                }
                 // The single drain point for everything the shell's background
                 // threads produce (opens, sibling listings, recents existence).
                 self.poll_background();
                 // Advance an inertial scroll glide (if any) before drawing this frame.
                 self.tick_scroll_fling();
                 let has_files = self.has_files;
-                // Status-bar height (queried once; constant). Chrome is inset by it
+                // Status-bar height (queried on the first frame after each resize). Chrome is inset by it
                 // while the bars are shown so they don't cover the top buttons.
                 let status_px = *self
                     .status_bar_px
                     .get_or_insert_with(|| self.platform.top_inset_px());
-                let opening = self.opening.clone();
+                let opening = self.opening.clone().or_else(|| self.platform.pending_open());
                 let open_gen = self.open_gen;
                 let reqs = match &mut self.app {
                     Some(app) => app.render(
@@ -730,6 +752,7 @@ impl ApplicationHandler for Shell {
                         status_px,
                         opening.as_deref(),
                         open_gen,
+                        self.notice.as_ref().map(|(m, _)| m.as_str()),
                         LibCtx {
                             progress: &self.progress,
                             positions: &self.positions,
@@ -841,8 +864,9 @@ impl Shell {
                         continue; // superseded by a newer open
                     }
                     self.opening = None;
-                    self.opening_key = None;
+                    let key = self.opening_key.take();
                     let fallback = std::mem::take(&mut self.resume_fallback);
+                    let name = key.as_deref().map(book_display_name).unwrap_or_default();
                     match res {
                         Ok((key, src)) if !src.is_empty() => {
                             log::info!("open {key}: {} pages", src.len());
@@ -850,10 +874,12 @@ impl Shell {
                         }
                         Ok((key, _)) => {
                             log::warn!("no images found in {key}");
+                            self.show_notice((tr().couldnt_open)(&name));
                             self.after_failed_open(fallback);
                         }
                         Err(e) => {
                             log::error!("open failed: {e}");
+                            self.show_notice(format!("{}: {e}", (tr().couldnt_open)(&name)));
                             self.after_failed_open(fallback);
                         }
                     }
@@ -897,9 +923,6 @@ impl Shell {
         }
     }
 
-    /// An open that produced nothing: with `fallback` (the launch/resume reopen)
-    /// land on the library rather than leaving the user staring at the last frame
-    /// of the spinner.
     /// Stop work and give back what's cheapest to rebuild while away.
     ///
     /// Stop decoding: Android may leave a backgrounded app alive for *hours* before it
@@ -941,6 +964,17 @@ impl Shell {
         app.window.request_redraw();
     }
 
+    /// Show `msg` over whatever is on screen for a few seconds.
+    pub(crate) fn show_notice(&mut self, msg: String) {
+        self.notice = Some((msg, Instant::now() + NOTICE_TIME));
+        if let Some(app) = self.app.as_ref() {
+            app.window.request_redraw();
+        }
+    }
+
+    /// An open that produced nothing: with `fallback` (the launch/resume reopen)
+    /// land on the library rather than leaving the user staring at the last frame
+    /// of the spinner.
     fn after_failed_open(&mut self, fallback: bool) {
         if fallback {
             self.open_library();

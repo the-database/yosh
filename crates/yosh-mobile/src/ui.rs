@@ -467,6 +467,20 @@ pub(crate) fn opening_card(ctx: &egui::Context, name: &str) {
         });
 }
 
+/// A short message (a failed open or import) near the bottom, over everything.
+pub(crate) fn notice_card(ctx: &egui::Context, msg: &str) {
+    egui::Area::new(egui::Id::unique("notice"))
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -96.0))
+        .order(egui::Order::Foreground)
+        .interactable(false)
+        .show(ctx, |ui| {
+            translucent_popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width((ctx.content_rect().width() * 0.85).min(480.0));
+                ui.label(egui::RichText::new(msg).size(15.0));
+            });
+        });
+}
+
 /// One volume in a series row: cover (faded when finished, thin progress bar
 /// when started, highlight stroke when currently open) + truncated name.
 /// Clicking opens it.

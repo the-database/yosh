@@ -47,6 +47,17 @@ pub trait Platform: 'static {
     fn rebuild_on_resume(&self) -> bool {
         true
     }
+    /// The name of a book the platform is still getting ready to hand over (iOS: copying
+    /// one another app opened in yosh), for the shell's "Opening…" card meanwhile; asked
+    /// every frame, so keep it cheap. Default: none.
+    fn pending_open(&self) -> Option<String> {
+        None
+    }
+    /// A failure the platform hit outside any call (iOS: copying a book another app handed
+    /// over), for the shell to show once. Default: none.
+    fn take_error(&self) -> Option<String> {
+        None
+    }
     /// Whether [`Platform::upscaler`] can provide AI upscaling here; shows the settings row.
     /// Asked once per App build. Default: no.
     fn can_upscale(&self) -> bool {

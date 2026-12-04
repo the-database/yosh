@@ -566,6 +566,7 @@ impl App {
         status_bar_px: i32,
         opening: Option<&str>,
         open_gen: u64,
+        notice: Option<&str>,
         lib: LibCtx<'_>,
     ) -> FrameReqs {
         self.frame_no += 1;
@@ -945,6 +946,9 @@ impl App {
             // Panels go in the root `Ui` (egui 0.36); Areas still take the `Context`,
             // a cheap shared handle.
             let ctx = &root.ctx().clone();
+            if let Some(msg) = notice {
+                notice_card(ctx, msg);
+            }
             // Theme the whole frame up front: standard widgets (library grid, popups,
             // empty-state card, series headers) follow this; the hand-painted chrome
             // (seekbar, letterbox) reads `dark_mode` back off the visuals.
