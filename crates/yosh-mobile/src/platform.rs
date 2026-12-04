@@ -9,8 +9,8 @@ pub type PickedJob = Box<dyn FnOnce() -> Result<Arc<dyn PageSource>, String> + S
 
 /// The slow half of starting an AI upscaler (loading the library, opening the GPU
 /// context): built on the UI thread by [`Platform::upscaler`], run on a worker so it
-/// never stalls a frame. `None`: it couldn't start (already logged).
-pub type UpscalerJob = Box<dyn FnOnce() -> Option<Arc<dyn Upscaler>> + Send>;
+/// never stalls a frame. `Err`: why it couldn't start, shown under the setting.
+pub type UpscalerJob = Box<dyn FnOnce() -> Result<Arc<dyn Upscaler>, String> + Send>;
 
 /// Everything the mobile shell asks of the OS. Android implements it over JNI to
 /// `YoshActivity` plus `/proc` and sysfs probes (`yosh_android::AndroidPlatform`).
@@ -37,6 +37,15 @@ pub trait Platform: 'static {
     /// must be cheap; opened through `open_picked` like a picked one.
     fn take_opened(&self) -> Option<String> {
         None
+    }
+    /// Whether a `resumed` after `suspended` tears down and rebuilds the GPU context and the
+    /// whole App. Android: yes (a new surface, which some GPUs reject against the old
+    /// adapter). iOS: no. winit sends suspended/resumed for every resign/become-active
+    /// (Control Center, a banner, the app switcher), the surface stays valid, and the shell
+    /// sheds memory when the window is occluded (the app entered the background) instead.
+    /// Default: yes.
+    fn rebuild_on_resume(&self) -> bool {
+        true
     }
     /// Whether [`Platform::upscaler`] can provide AI upscaling here; shows the settings row.
     /// Asked once per App build. Default: no.

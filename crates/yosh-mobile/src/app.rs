@@ -22,6 +22,9 @@ pub(crate) struct BookPrompt {
 
 /// The live app: surface + the engine device context, the page pipeline, and the
 /// reader that owns the decode pool / cache / nav state.
+/// How long the upscaler stays loaded with no page to upscale (desktop's figure).
+pub(crate) const SR_IDLE_RELEASE: Duration = Duration::from_secs(120);
+
 pub(crate) struct App {
     pub(crate) window: Arc<Window>,
     pub(crate) ctx: GpuContext,
@@ -143,12 +146,24 @@ pub(crate) struct App {
     pub(crate) upscale_on: bool,
     /// [`Platform::can_upscale`], asked once when the App is built (iOS stats a file).
     pub(crate) can_upscale: bool,
+    /// [`Platform::can_change_library`], asked once when the App is built.
+    pub(crate) can_change_library: bool,
+    /// [`Platform::library_label`] for the root it was asked about (an OS call on iOS):
+    /// asked again only when the root changes, not every library frame.
+    pub(crate) lib_label_cache: Option<(PathBuf, String)>,
     /// An upscaler start running off the UI thread ([`App::start_upscaler`]); dropping it
     /// (switched off, or a newer start) discards its result.
-    pub(crate) upscale_rx: Option<Receiver<Option<Arc<dyn Upscaler>>>>,
+    pub(crate) upscale_rx: Option<Receiver<Result<Arc<dyn Upscaler>, String>>>,
+    /// Why the last upscaler start failed (shown under the setting until the next try).
+    pub(crate) upscale_error: Option<String>,
     /// The tier the hardware probe chose, used whenever `perf` is `Auto`. Probed
     /// once per GPU build (a resume re-probes, which is free and correct).
     pub(crate) auto_tier: DeviceTier,
+    /// The tier and Auto-ness the live budget was built from: a Performance tap that
+    /// changes neither rebuilds nothing.
+    pub(crate) applied_budget: (DeviceTier, bool),
+    /// An idle release of the upscaler's GPU memory is running on a worker.
+    pub(crate) sr_releasing: Arc<std::sync::atomic::AtomicBool>,
     /// The `Budget::for_tier` inputs, kept so the performance setting can recompute
     /// a budget at runtime without re-reading `/proc`.
     pub(crate) mem_budget_mb: u64,
@@ -361,25 +376,28 @@ impl App {
     }
 
     /// Start the AI upscaler on a worker thread: loading the library and opening the GPU
-    /// context would stall frames on this one. Pages show plain meanwhile, and
-    /// [`App::poll_upscaler`] installs it when it's ready.
+    /// context would stall frames on this one. Pages show plain meanwhile ("Starting…" under
+    /// the setting), and [`App::poll_upscaler`] installs it when it's ready.
     pub(crate) fn start_upscaler(&mut self) {
+        self.upscale_error = None;
         let Some(job) = self.platform.upscaler(self.frame_waker.clone()) else {
             self.upscale_rx = None;
-            self.upscaler_failed();
+            self.upscaler_failed("not available on this device".into());
             return;
         };
         let (tx, rx) = std::sync::mpsc::channel();
         let wake = self.frame_waker.clone();
         std::thread::spawn(move || {
-            // a panicking start still wakes the loop, which then turns the switch off
-            let up = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).ok().flatten();
+            // a panicking start still reports and wakes the loop
+            let up = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job))
+                .unwrap_or_else(|_| Err("the upscaler crashed while starting".into()));
             let _ = tx.send(up);
             if let Some(w) = &wake {
                 w();
             }
         });
         self.upscale_rx = Some(rx);
+        self.window.request_redraw();
     }
 
     /// Install the upscaler a [`App::start_upscaler`] made, once it's ready.
@@ -388,20 +406,20 @@ impl App {
         let up = match rx.try_recv() {
             Ok(up) => up,
             Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => None,
+            Err(TryRecvError::Disconnected) => Err("the upscaler crashed while starting".into()),
         };
         self.upscale_rx = None;
         match up {
-            Some(up) => self.install_upscaler(Some(up)),
-            None => self.upscaler_failed(),
+            Ok(up) => self.install_upscaler(Some(up)),
+            Err(e) => self.upscaler_failed(e),
         }
     }
 
-    /// One that couldn't start (the platform logged why) shows and saves Off, so it isn't
-    /// retried on every resume.
-    fn upscaler_failed(&mut self) {
-        self.upscale_on = false;
-        self.persist_view();
+    /// One that couldn't start keeps the setting on (as on desktop) and says why under it;
+    /// switching it off and on, or coming back to the app, tries again.
+    fn upscaler_failed(&mut self, e: String) {
+        log::error!("upscale: {e}");
+        self.upscale_error = Some(e);
         self.window.request_redraw();
     }
 
@@ -417,6 +435,45 @@ impl App {
         if old.is_some() || rx.is_some() {
             std::thread::spawn(move || drop((old, rx)));
         }
+    }
+
+    /// The library root's label, cached per root.
+    fn lib_label(&mut self) -> String {
+        match &self.lib_label_cache {
+            Some((root, label)) if *root == self.lib_root => label.clone(),
+            _ => {
+                let label = self.platform.library_label(&self.lib_root);
+                self.lib_label_cache = Some((self.lib_root.clone(), label.clone()));
+                label
+            }
+        }
+    }
+
+    /// Give the upscaler's GPU memory back on a worker (closing models and the context can
+    /// wait on a model load): the next page reopens it. Refused while a page is mid-inference.
+    pub(crate) fn release_upscaler_gpu(&self) {
+        use std::sync::atomic::Ordering;
+        let Some(up) = self.reader.upscaler.clone() else { return };
+        if self.sr_releasing.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let flag = self.sr_releasing.clone();
+        std::thread::spawn(move || {
+            up.release_gpu();
+            flag.store(false, Ordering::Release);
+        });
+    }
+
+    /// The idle release, as on desktop: [`SR_IDLE_RELEASE`] after the upscaler's last page it
+    /// gives its GPU memory back. Returns the deadline still to wait for, if any (once
+    /// released the upscaler reports none, so this never spins).
+    pub(crate) fn sr_idle_release(&self, now: Instant) -> Option<Instant> {
+        let t = self.reader.upscaler.as_ref()?.idle_since()? + SR_IDLE_RELEASE;
+        if t > now {
+            return Some(t);
+        }
+        self.release_upscaler_gpu();
+        None
     }
 
     /// Hand the reader its upscaler (or none): upscaled pages revert in place without one,
@@ -439,7 +496,12 @@ impl App {
     /// while the new pool refills around it.
     fn apply_perf(&mut self) {
         let tier = self.perf.tier().unwrap_or(self.auto_tier);
-        let b = Budget::for_tier(tier, self.mem_budget_mb, self.cpus);
+        let key = (tier, self.perf.tier().is_none());
+        if key == self.applied_budget {
+            return;
+        }
+        self.applied_budget = key;
+        let b = mobile_budget(tier, key.1, self.mem_budget_mb, self.cpus);
         log::info!("perf {} → tier {tier:?}, budget: {b:?}", self.perf.label());
         let current = self.reader.index;
         self.reader.workers = b.workers;
@@ -701,7 +763,11 @@ impl App {
         let cur_theme = self.theme;
         let cur_perf = self.perf;
         // AI upscaling row: shown only where the platform has it.
-        let cur_ai = self.can_upscale.then_some(self.upscale_on);
+        let cur_ai = self.can_upscale.then(|| AiRow {
+            on: self.upscale_on,
+            starting: self.upscale_rx.is_some(),
+            error: self.upscale_error.clone(),
+        });
         let cur_rotation = self.reader.rotation;
         let drag_seam = self.reader.drag_seam();
         let cur_zoom = self.reader.zoom;
@@ -710,13 +776,13 @@ impl App {
         let (lib_dir_str, lib_root_str) = if library_view {
             (
                 self.lib_dir.display().to_string(),
-                self.platform.library_label(&self.lib_root),
+                self.lib_label(),
             )
         } else {
             (String::new(), String::new())
         };
         let browse = self.lib_browse;
-        let can_change_library = self.platform.can_change_library();
+        let can_change_library = self.can_change_library;
         let series_pending = self.series_pending;
         let browse_pending = self.browse_pending;
         // Browse mode (choose a library root) lists folders only — owned snapshot.
@@ -1126,7 +1192,7 @@ impl App {
                         cur_scroll,
                         cur_theme,
                         cur_perf,
-                        cur_ai,
+                        cur_ai.clone(),
                         cur_rotation,
                         &mut set_dir,
                         &mut set_layout,
@@ -1352,6 +1418,7 @@ impl App {
             if on {
                 self.start_upscaler();
             } else {
+                self.upscale_error = None;
                 self.install_upscaler(None);
             }
             self.persist_view();

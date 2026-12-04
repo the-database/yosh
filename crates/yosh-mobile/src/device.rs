@@ -55,3 +55,39 @@ pub(crate) fn device_tier(total_mb: u64, max_khz: Option<u64>) -> DeviceTier {
         None => DeviceTier::Mid,
     }
 }
+
+/// [`Budget::for_tier`] with mobile's AI-upscaling limits. On `Auto` the lane upscales a
+/// short way around the view (3 ahead, 1 behind: desktop's Auto on battery, which a phone
+/// or tablet always is) even on a High device; only an explicit High upscales the whole
+/// prefetch window. The kept model outputs get half the reader's memory slice: desktop's
+/// 256 MB floor is more than a small device's whole slice.
+pub(crate) fn mobile_budget(tier: DeviceTier, auto: bool, mem_budget_mb: u64, cpus: usize) -> Budget {
+    let mut b = Budget::for_tier(tier, mem_budget_mb, cpus);
+    if auto {
+        b.sr_ahead = b.sr_ahead.min(3);
+        b.sr_behind = b.sr_behind.min(1);
+    }
+    b.sr_master_mb = (mem_budget_mb / 2).max(64);
+    b
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    #[test]
+    fn auto_caps_the_upscale_reach_and_explicit_high_does_not() {
+        let auto = mobile_budget(DeviceTier::High, true, 1024, 8);
+        assert_eq!((auto.sr_ahead, auto.sr_behind), (3, 1));
+        let high = mobile_budget(DeviceTier::High, false, 1024, 8);
+        assert!(high.sr_ahead > 3);
+        assert_eq!(mobile_budget(DeviceTier::Low, true, 192, 4).sr_ahead, 0);
+    }
+
+    #[test]
+    fn kept_outputs_fit_inside_the_slice() {
+        for mb in [192, 512, 1024] {
+            assert!(mobile_budget(DeviceTier::Mid, true, mb, 8).sr_master_mb < mb);
+        }
+    }
+}

@@ -737,7 +737,7 @@ pub(crate) fn options_popup(
     theme: ThemePref,
     perf: PerfPref,
     // AI upscaling on/off; `None` hides the row (the platform has none).
-    ai: Option<bool>,
+    ai: Option<AiRow>,
     rotation: u8,
     set_dir: &mut Option<Direction>,
     set_layout: &mut Option<LayoutMode>,
@@ -1041,7 +1041,8 @@ pub(crate) fn options_popup(
                         .color(egui::Color32::from_white_alpha(150)),
                     );
 
-                    if let Some(on) = ai {
+                    if let Some(row) = ai {
+                        let on = row.on;
                         ui.label(egui::RichText::new(t.ai_upscaling).strong());
                         ui.horizontal(|ui| {
                             if ui.selectable_label(on, egui::RichText::new(t.on).size(16.0)).clicked() {
@@ -1051,10 +1052,30 @@ pub(crate) fn options_popup(
                                 *set_ai = Some(false);
                             }
                         });
+                        let status = if !on {
+                            None
+                        } else if row.starting {
+                            Some(t.upscale_starting.to_string())
+                        } else {
+                            row.error.as_deref().map(t.upscale_error)
+                        };
+                        if let Some(s) = status {
+                            ui.label(egui::RichText::new(s).size(12.0).color(egui::Color32::from_white_alpha(150)));
+                        }
                     }
                 });
             });
         });
+}
+
+/// The AI upscaling row's state (shown only where the platform has it).
+#[derive(Clone)]
+pub(crate) struct AiRow {
+    pub(crate) on: bool,
+    /// An upscaler start is running.
+    pub(crate) starting: bool,
+    /// Why the last start failed.
+    pub(crate) error: Option<String>,
 }
 
 /// Decode the embedded yosh mascot logo for the "no comic open" card. The PNG is
