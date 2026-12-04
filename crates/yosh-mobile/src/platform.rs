@@ -7,11 +7,17 @@ use super::*;
 /// worker.
 pub type PickedJob = Box<dyn FnOnce() -> Result<Arc<dyn PageSource>, String> + Send>;
 
+/// The slow half of starting an AI upscaler (loading the library, opening the GPU
+/// context): built on the UI thread by [`Platform::upscaler`], run on a worker so it
+/// never stalls a frame. `None`: it couldn't start (already logged).
+pub type UpscalerJob = Box<dyn FnOnce() -> Option<Arc<dyn Upscaler>> + Send>;
+
 /// Everything the mobile shell asks of the OS. Android implements it over JNI to
 /// `YoshActivity` plus `/proc` and sysfs probes (`yosh_android::AndroidPlatform`).
 ///
 /// Every method is called on the event-loop thread, so an implementation may hold
-/// thread-bound OS objects; only the [`PickedJob`] it returns crosses threads.
+/// thread-bound OS objects; only the jobs it returns ([`PickedJob`], [`UpscalerJob`])
+/// cross threads.
 pub trait Platform: 'static {
     /// The app-private directory the shell's state files live in.
     fn data_dir(&self) -> Option<PathBuf>;
@@ -33,14 +39,15 @@ pub trait Platform: 'static {
         None
     }
     /// Whether [`Platform::upscaler`] can provide AI upscaling here; shows the settings row.
-    /// Default: no.
+    /// Asked once per App build. Default: no.
     fn can_upscale(&self) -> bool {
         false
     }
-    /// An AI upscaler ([`yosh_engine::sr`]) for the reader, made when the user turns upscaling
-    /// on (or at launch with it on); `waker` schedules a frame when a model becomes ready.
-    /// `None`: it couldn't start (already logged). Default: none.
-    fn upscaler(&self, _waker: Option<Waker>) -> Option<Arc<dyn Upscaler>> {
+    /// The job that starts an AI upscaler ([`yosh_engine::sr`]) for the reader, asked for when
+    /// the user turns upscaling on (or at launch with it on) and run on a worker thread; keep
+    /// this call itself cheap. `waker` schedules a frame when a model becomes ready. `None`:
+    /// it can't start (already logged). Default: none.
+    fn upscaler(&self, _waker: Option<Waker>) -> Option<UpscalerJob> {
         None
     }
     /// Resolve a picked document's key on this thread and return the job that

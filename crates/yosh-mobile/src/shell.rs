@@ -301,6 +301,9 @@ impl ApplicationHandler for Shell {
                 self.flush_saves(true); // the App holding the view state is about to go
                 rebuild_book = Some(k);
             }
+            if let Some(app) = self.app.as_mut() {
+                app.drop_upscaler(); // its device release, off this thread
+            }
             self.app = None; // drops the old GPU context, Reader, decode pool + textures
             // fall through to the full build below.
         }
@@ -397,17 +400,10 @@ impl ApplicationHandler for Shell {
         // Landing decodes schedule their own frame from the worker thread; every
         // pool this reader builds inherits the callback.
         reader.set_waker(self.frame_waker.clone());
-        // AI upscaling, where the platform has it and it was left on. A build without it
-        // keeps the setting for one that has it; one that fails to start turns it off
-        // (saved below), so it isn't retried on every resume.
-        let mut upscale_on = self.init_view.13;
-        let mut upscale_failed = false;
-        if upscale_on && self.platform.can_upscale() {
-            let up = self.platform.upscaler(self.frame_waker.clone());
-            upscale_failed = up.is_none();
-            upscale_on = !upscale_failed;
-            reader.set_upscaler(up);
-        }
+        // AI upscaling: the setting is kept even on a build without it (for one that has it);
+        // the upscaler itself starts off this thread once the App is built (below).
+        let upscale_on = self.init_view.13;
+        let can_upscale = self.platform.can_upscale();
         let (thumb_tx, thumb_rx) = std::sync::mpsc::channel();
         let (series_tx, series_rx) = std::sync::mpsc::channel();
         let (info_tx, info_rx) = std::sync::mpsc::channel();
@@ -459,13 +455,15 @@ impl ApplicationHandler for Shell {
             browse_tx,
             browse_rx,
             browse_pending: false,
-            view_dirty: upscale_failed,
+            view_dirty: false,
             libroot_dirty: false,
             layout_mode: self.init_view.1,
             resume_on_startup: self.init_view.5,
             vol_keys: self.init_view.11,
             lang_pref: self.init_view.12,
             upscale_on,
+            can_upscale,
+            upscale_rx: None,
             system_lang,
             spine_shadow_on: self.init_view.8,
             spine_shadow_strength: self.init_view.9,
@@ -478,6 +476,12 @@ impl ApplicationHandler for Shell {
             platform: self.platform.clone(),
             applied_light: None,
         });
+        if upscale_on
+            && can_upscale
+            && let Some(app) = self.app.as_mut()
+        {
+            app.start_upscaler();
+        }
         // Pick up where we left off: with resume on, reopen the most-recent
         // reopenable book (at its saved page); else, if a library is configured, open
         // it as the home; else fall through to the empty-state card (onboarding). SAF
@@ -596,6 +600,11 @@ impl ApplicationHandler for Shell {
             // is still mid-inference; `resumed` makes a new upscaler anyway).
             if let Some(up) = &app.reader.upscaler {
                 up.release_gpu();
+            }
+            // A start still in flight would hold its GPU context all the while (no frame
+            // polls it): discard it, off this thread. `resumed` starts a new one.
+            if let Some(rx) = app.upscale_rx.take() {
+                std::thread::spawn(move || drop(rx));
             }
             // The LQ preview tier is the single biggest thing we hold (up to
             // `lq_cap` GPU textures for the whole volume) and the most rebuildable:
