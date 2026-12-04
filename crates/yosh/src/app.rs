@@ -2424,7 +2424,7 @@ impl State {
         };
         self.egui_ctx
             .layer_id_at(pos)
-            .is_some_and(|l| Self::WHEEL_PASSTHROUGH.iter().any(|&id| l.id == egui::Id::new(id)))
+            .is_some_and(|l| Self::WHEEL_PASSTHROUGH.iter().any(|&id| l.id == egui::Id::unique(id)))
     }
 
     /// Wheel notches this delta is worth. A mouse's detent is one `LineDelta`; a

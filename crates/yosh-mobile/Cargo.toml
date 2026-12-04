@@ -23,16 +23,16 @@ winit = "0.30.13"
 log = "0.4"
 # egui chrome (seekbar / library). egui-winit's default features pull arboard
 # (clipboard) + webbrowser (links) — neither applies on mobile, so disable them.
-egui = "0.36"
-egui-wgpu = "0.36"
-egui-winit = { version = "0.36", default-features = false }
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }  # egui's fonts as before 0.37 (no longer default): Ubuntu, Hack, and the emoji/symbol fonts the chrome uses (⟳, …)
+egui-wgpu = "0.38"
+egui-winit = { version = "0.38", default-features = false }
 # Phosphor icon font for the seekbar buttons. Pure-Rust (embeds a TTF, no C deps).
 # Use the solid `fill` weight (chunky, PerfectViewer-style) only — not the default
 # thin `regular`. Installed as a Proportional-family fallback (see the font setup)
 # so icon glyphs render in normal labels/buttons.
-egui-phosphor = { version = "0.14", default-features = false, features = ["fill"] }
+egui-phosphor = { version = "0.15", default-features = false, features = ["fill"] }
 # egui's own font reader (same version): vertical metrics to line up fallback fonts.
-skrifa = { version = "0.44", default-features = false, features = ["std"] }
+skrifa = { version = "0.49", default-features = false, features = ["std"] }
 # Natural-order sort for the library (vol 2 before vol 10).
 natord = "1"
 # Resizer for the engine's decode_and_downscale (library cover thumbnails).
