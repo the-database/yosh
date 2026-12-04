@@ -24,6 +24,9 @@
         android:extractNativeLibs="true"
         android:requestLegacyExternalStorage="true"
         android:localeConfig="@xml/locales_config">
+        <!-- FastRPC, for AI upscaling on the NPU (aji_qnn's DSP session): a vendor public
+             library, visible to an app with code only when listed. Absent off Snapdragon. -->
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <activity
             android:name="com.thedatabase.yosh.YoshActivity"
             android:exported="true"

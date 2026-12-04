@@ -7,9 +7,10 @@
 //! flags, theme, locale, volume), the app's private data dir, and the kernel's
 //! `/proc` + sysfs files for the device tier.
 //!
-//! AI upscaling, when the APK bundles it (`stage-upscale.ps1`): libaji's dispatcher and its
-//! Vulkan backend in `lib/arm64-v8a/`, the models in `assets/upscale-models/`, copied to the
-//! data dir's `upscale/models/` when the upscaler starts (libaji opens models by path).
+//! AI upscaling, when the APK bundles it (`stage-upscale.ps1`): libaji's dispatcher with its
+//! NPU backend (`aji_qnn` and the QNN runtime) and/or its Vulkan backend in `lib/arm64-v8a/`,
+//! the models in `assets/upscale-models/`, copied to the data dir's `upscale/models/` when the
+//! upscaler starts (libaji opens models by path).
 //!
 //! The whole crate is Android-only; the desktop shell is `crates/yosh`.
 #![cfg(target_os = "android")]
@@ -152,22 +153,21 @@ impl Platform for AndroidPlatform {
         }
     }
     fn can_upscale(&self) -> bool {
-        upscale_lib_dir().is_some() && !bundled_models(&self.app).is_empty()
+        upscale_backend().is_some() && !bundled_models(&self.app).is_empty()
     }
-    /// libaji from the APK's native libraries, the first Vulkan device, and the add-on folder
-    /// `upscale/` in the data dir (the bundled models copied to its `models/`, the cache in
-    /// its `cache/`). Copying the models, loading the library and opening the context all run
-    /// in the job, on the shell's worker thread.
+    /// libaji from the APK's native libraries on [`upscale_backend`]'s first device, and the
+    /// add-on folder `upscale/` in the data dir (the bundled models copied to its `models/`, the
+    /// cache, NPU graphs included, in its `cache/`). Copying the models, loading the library and
+    /// opening the context all run in the job, on the shell's worker thread.
     fn upscaler(&self, waker: Option<Waker>) -> Option<UpscalerJob> {
         let app = self.app.clone();
         let data = self.app.internal_data_path();
         Some(Box::new(move || {
-            let lib = upscale_lib_dir().ok_or("no bundled libaji")?;
+            let (lib, backend) = upscale_backend().ok_or("no bundled libaji")?;
             let dir = data.ok_or("no data dir")?.join("upscale");
             sync_models(&app, &dir.join("models"))?;
             let aji = Aji::load(&lib)?;
-            let backend = Backend::Vulkan;
-            let dev = aji.devices(backend)?.into_iter().next().ok_or("no Vulkan device")?;
+            let dev = aji.devices(backend)?.into_iter().next().ok_or_else(|| format!("no {} device", backend.label()))?;
             log::info!("upscale: {} on {}", backend.label(), dev.name);
             let rules = yosh_engine::sr::rules::default_rules();
             let up = AjiUpscaler::with_aji(aji, &dir, backend, &dev, rules, waker)?;
@@ -181,12 +181,14 @@ impl Platform for AndroidPlatform {
 /// Where the APK's bundled models live (`assets/`).
 const MODELS_ASSET_DIR: &str = "upscale-models";
 
-/// The folder the APK's native libraries were extracted to (`extractNativeLibs`), when it
-/// has libaji's dispatcher and its Vulkan backend: found as this library's own folder in
-/// `/proc/self/maps`. The dispatcher loads its backends from beside itself.
-fn upscale_lib_dir() -> Option<PathBuf> {
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    DIR.get_or_init(|| {
+/// The folder the APK's native libraries were extracted to (`extractNativeLibs`, found as
+/// this library's own folder in `/proc/self/maps`) and the backend to run there: the NPU
+/// (`libaji_qnn.so`) on a device with Qualcomm's FastRPC (`libcdsprpc.so`, Snapdragon), else
+/// Vulkan (`libaji_vk.so`) when the APK has it. `None`: no libaji dispatcher, or neither
+/// backend fits. The dispatcher loads its backends from beside itself.
+fn upscale_backend() -> Option<(PathBuf, Backend)> {
+    static PICK: OnceLock<Option<(PathBuf, Backend)>> = OnceLock::new();
+    PICK.get_or_init(|| {
         let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
         let me = maps
             .lines()
@@ -194,7 +196,18 @@ fn upscale_lib_dir() -> Option<PathBuf> {
             .find(|p| p.ends_with("/libyosh_android.so"))?;
         let dir = Path::new(me).parent()?.to_path_buf();
         let has = |f: &str| dir.join(f).is_file();
-        (has("libaji.so") && has("libaji_vk.so")).then_some(dir)
+        if !has("libaji.so") {
+            return None;
+        }
+        let fastrpc = Path::new("/vendor/lib64/libcdsprpc.so").is_file();
+        let backend = if has("libaji_qnn.so") && fastrpc {
+            Backend::Qnn
+        } else if has("libaji_vk.so") {
+            Backend::Vulkan
+        } else {
+            return None;
+        };
+        Some((dir, backend))
     })
     .clone()
 }

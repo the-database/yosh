@@ -69,6 +69,10 @@ pub enum Backend {
     /// implements the image ABI itself, so [`Aji::load`] can open it directly where no libaji
     /// dispatcher is installed (iPadOS bundles it).
     Metal = 5,
+    /// The Hexagon NPU of Snapdragon SoCs through Qualcomm's QNN (`AJI_IMG_QNN`, `aji_qnn`,
+    /// Android): each model a graph built on the device the first time (tens of seconds) and
+    /// cached.
+    Qnn = 7,
 }
 
 impl Backend {
@@ -80,6 +84,7 @@ impl Backend {
             Backend::TensorRtRtx => "TensorRT-RTX",
             Backend::Vulkan => "Vulkan",
             Backend::Metal => "Metal",
+            Backend::Qnn => "QNN",
         }
     }
 
@@ -98,6 +103,7 @@ impl Backend {
             Backend::TensorRtRtx => "CUDA (TensorRT-RTX)",
             Backend::Vulkan => "Vulkan",
             Backend::Metal => "Metal",
+            Backend::Qnn => "NPU",
         }
     }
 }
