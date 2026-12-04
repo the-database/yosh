@@ -293,6 +293,17 @@ scripts/flipbench.ps1 -Base <ref> -Book "<book>" [-LibraryRoot "<dir>"]         
   for k of n models`, `· native kernels not used` or `· native kernels off` (`addon::native_text`),
   with each model on its hover and the ones not on them, with libaji's reason, under it; the AI
   chip's tooltip says the same. DirectML: nothing. A fitted engine's line only goes to stderr.
+- **Mobile (`yosh-mobile`)**: the platform supplies the upscaler (`Platform::can_upscale`,
+  `Platform::upscaler`; the private iOS shell's is aji_metal, libaji's Metal backend, with the
+  models in the app). `upscaler` returns a job that `App::start_upscaler` runs on a worker
+  (loading the library and opening the GPU context never run on the UI thread) and
+  `poll_upscaler` installs; a failed start keeps the setting on and says why under it. The
+  upscaler being replaced, switched off or shed is dropped on a worker (its last reference frees
+  the device). Away from the app it's dropped (Android: suspend; iOS, where the App is kept across
+  brief interruptions, `Platform::rebuild_on_resume` false: the window's occlusion) and started
+  again on return; it releases its GPU memory after `SR_IDLE_RELEASE` idle, and a memory warning
+  drops the kept outputs too. `mobile_budget`: Auto upscales 3 ahead / 1 behind (always on
+  battery), and the kept outputs get half the reader's memory slice.
 - UI: Settings → AI upscaling (on/off; backend Auto = TensorRT-RTX if suited, then CUDA, then DirectML; CUDA; DirectML on Windows; engine fallback under CUDA on Windows; *Include TensorRT*); top-bar "AI" chip +
   corner spinner (`Reader::sr_view_state`; right-click = profile menu); key `U` = per-book switch; info overlay "AI model" row.
 - **Installing it (`addon_setup.rs`):** Settings → AI upscaling → *Install the add-on* makes the add-on
