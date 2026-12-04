@@ -29,7 +29,7 @@ fn image_button(ui: &mut egui::Ui, image: egui::Image<'_>) -> egui::Response {
     // Covers are already-uploaded `SizedTexture`s, so the size is known up front.
     let size = image.calc_size(avail, image.size());
     let (rect, response) = ui.allocate_exact_size(size + 2.0 * padding, egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::new(egui::WidgetType::Button));
+    response.widget_info(|| egui::WidgetInfo::new(egui::Role::Button));
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact(&response);
         let frame = rect.expand(visuals.expansion);
@@ -43,7 +43,7 @@ fn image_button(ui: &mut egui::Ui, image: egui::Image<'_>) -> egui::Response {
 }
 
 pub(crate) fn info_popup(ctx: &egui::Context, lines: &[(String, String)], close: &mut bool) {
-    egui::Area::new(egui::Id::new("info_popup"))
+    egui::Area::new(egui::Id::unique("info_popup"))
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, -20.0))
         .show(ctx, |ui| {
             translucent_popup(ui.style()).show(ui, |ui| {
@@ -107,7 +107,7 @@ pub(crate) fn seekbar(
     // Translucent panel so the page shows through behind the controls. Keep the
     // popup's color/stroke/rounding, just drop the fill's alpha.
     let frame = translucent_popup(&ctx.global_style());
-    egui::Area::new(egui::Id::new("seekbar"))
+    egui::Area::new(egui::Id::unique("seekbar"))
         .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -40.0))
         .show(ctx, |ui| {
             frame.show(ui, |ui| {
@@ -380,7 +380,7 @@ pub(crate) fn empty_state(
     open_library: &mut bool,
     open_picker: &mut bool,
 ) {
-    egui::Area::new(egui::Id::new("empty_state"))
+    egui::Area::new(egui::Id::unique("empty_state"))
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
@@ -392,7 +392,7 @@ pub(crate) fn empty_state(
                     let weak = ui.visuals().weak_text_color();
                     // The yosh mascot if it decoded; otherwise a book glyph.
                     if let Some(tex) = logo {
-                        let [w, h] = tex.size();
+                        let [w, h] = tex.resolution();
                         let scale = 84.0 / h as f32;
                         ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(
                             w as f32 * scale,
@@ -443,7 +443,7 @@ pub(crate) fn empty_state(
 /// is in flight (see [`Shell::start_open`]). `name` is empty when the open is the
 /// launch resume, which is still deciding *which* book to reopen.
 pub(crate) fn opening_card(ctx: &egui::Context, name: &str) {
-    egui::Area::new(egui::Id::new("opening_card"))
+    egui::Area::new(egui::Id::unique("opening_card"))
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
             translucent_popup(ui.style()).show(ui, |ui| {
@@ -561,7 +561,7 @@ pub(crate) fn book_prompt_card(
     } else {
         (egui::Align2::RIGHT_CENTER, [-16.0, 0.0])
     };
-    egui::Area::new(egui::Id::new("book_prompt"))
+    egui::Area::new(egui::Id::unique("book_prompt"))
         .anchor(anchor.0, anchor.1)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
@@ -630,7 +630,7 @@ fn translucent_popup(style: &egui::Style) -> egui::Frame {
 pub(crate) fn drag_shadow(ctx: &egui::Context, frac: f32, si: f32) {
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Background,
-        egui::Id::new("drag_shadow"),
+        egui::Id::unique("drag_shadow"),
     ));
     let rect = ctx.content_rect();
     let seam_x = rect.left() + frac * rect.width();
@@ -656,7 +656,7 @@ pub(crate) fn drag_shadow(ctx: &egui::Context, frac: f32, si: f32) {
 pub(crate) fn zone_hints(ctx: &egui::Context, rtl: bool, scroll: bool) {
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Background,
-        egui::Id::new("zone_hints"),
+        egui::Id::unique("zone_hints"),
     ));
     let rect = ctx.content_rect();
     // Outline the tap zones. Two-tone — a dark stroke under a lighter one — so the
@@ -760,7 +760,7 @@ pub(crate) fn options_popup(
     top_inset: f32,
 ) {
     let t = tr();
-    egui::Area::new(egui::Id::new("view_options"))
+    egui::Area::new(egui::Id::unique("view_options"))
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, -40.0))
         .show(ctx, |ui| {
             translucent_popup(ui.style()).show(ui, |ui| {

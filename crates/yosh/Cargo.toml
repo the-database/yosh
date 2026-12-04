@@ -11,13 +11,13 @@ edition = "2024"
 yosh-engine = { path = "../yosh-engine" }
 winit = "0.30.13"
 wgpu = "30"
-egui = "0.36"
-egui-wgpu = "0.36"
-egui-winit = "0.36"
+egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }  # egui's fonts as before 0.37 (no longer default): Ubuntu, Hack, and the emoji/symbol fonts the chrome uses (⟳, …)
+egui-wgpu = "0.38"
+egui-winit = "0.38"
 # Phosphor icon font for the library section carets (pure-Rust glyph set — no C
 # toolchain; the same crate the Android shell uses, so the carets render
 # identically and never fall back to tofu boxes).
-egui-phosphor = { version = "0.14", default-features = false, features = ["fill"] }
+egui-phosphor = { version = "0.15", default-features = false, features = ["fill"] }
 rfd = "0.18"
 # The shell still uses a few engine deps directly: `image` for the window icon,
 # the info-overlay format probe, and egui cover thumbnails; `jxl-oxide` only to

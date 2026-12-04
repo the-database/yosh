@@ -146,7 +146,7 @@ pub fn show(ctx: &egui::Context, st: &mut UiState) {
     let mut open = true;
     let mut save = false;
     egui::Window::new(t.profiles_title)
-        .id(egui::Id::new("profile_editor"))
+        .id(egui::Id::unique("profile_editor"))
         .open(&mut open)
         .default_width(900.0)
         .default_height(560.0)

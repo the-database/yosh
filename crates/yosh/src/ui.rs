@@ -350,7 +350,7 @@ pub(crate) fn image_button(ui: &mut egui::Ui, image: egui::Image<'_>) -> egui::R
     // Covers are already-uploaded `SizedTexture`s, so the size is known up front.
     let size = image.calc_size(avail, image.size());
     let (rect, response) = ui.allocate_exact_size(size + 2.0 * padding, egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::new(egui::WidgetType::Button));
+    response.widget_info(|| egui::WidgetInfo::new(egui::Role::Button));
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact(&response);
         let frame = rect.expand(visuals.expansion);
@@ -367,7 +367,7 @@ pub(crate) fn image_button(ui: &mut egui::Ui, image: egui::Image<'_>) -> egui::R
 /// anchored to a window edge. Painted with line segments over a soft backdrop so
 /// it stays visible on any page and doesn't depend on font glyph coverage.
 fn nav_arrow(ctx: &egui::Context, id: &str, align: egui::Align2, offset: egui::Vec2, left: bool) {
-    egui::Area::new(egui::Id::new(id))
+    egui::Area::new(egui::Id::unique(id))
         .anchor(align, offset)
         .order(egui::Order::Foreground)
         .interactable(false)
@@ -391,7 +391,7 @@ fn nav_arrow(ctx: &egui::Context, id: &str, align: egui::Align2, offset: egui::V
 pub(crate) fn drag_shadow(ctx: &egui::Context, frac: f32, si: f32) {
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Background,
-        egui::Id::new("drag_shadow"),
+        egui::Id::unique("drag_shadow"),
     ));
     let rect = ctx.content_rect();
     let seam_x = rect.left() + frac * rect.width();
@@ -427,7 +427,7 @@ fn seekbar_bar(ctx: &egui::Context, st: &mut UiState) {
     let rtl = st.seek_rtl;
     let index = st.seek_index.min(total - 1);
 
-    egui::Area::new(egui::Id::new("seekbar"))
+    egui::Area::new(egui::Id::unique("seekbar"))
         .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -16.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
@@ -526,7 +526,7 @@ fn seekbar_bar(ctx: &egui::Context, st: &mut UiState) {
                     // "N / total" text always stays on a single line.
                     if let Some(pos) = resp.hover_pos() {
                         let text = format!("{} / {}", page_at(pos.x) + 1, total);
-                        egui::Area::new(egui::Id::new("seekbar_tip"))
+                        egui::Area::new(egui::Id::unique("seekbar_tip"))
                             .order(egui::Order::Tooltip)
                             .interactable(false)
                             .fixed_pos(pos + egui::vec2(10.0, -30.0))
@@ -562,7 +562,7 @@ fn anim_panel(ctx: &egui::Context, st: &mut UiState) {
     let frame = st.anim_frame.min(total - 1);
     let last = (total - 1) as f32; // >= 1
 
-    egui::Area::new(egui::Id::new("anim_panel"))
+    egui::Area::new(egui::Id::unique("anim_panel"))
         .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(16.0, -16.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
@@ -814,7 +814,7 @@ pub fn chrome(
         let t = tr();
         // Fixed id: egui keys a window by its title, which changes with the language.
         egui::Window::new(t.help_title)
-            .id(egui::Id::new("help_window"))
+            .id(egui::Id::unique("help_window"))
             .collapsible(false)
             .resizable(false)
             .open(&mut st.help_open)
@@ -850,7 +850,7 @@ pub fn chrome(
         // hardcoded 44.0, which drifts with theme/DPI/font changes). `bar_px` is
         // physical; egui positions in points.
         let below_bar = st.bar_px / ctx.pixels_per_point() + 4.0;
-        egui::Area::new(egui::Id::new("info_overlay"))
+        egui::Area::new(egui::Id::unique("info_overlay"))
             .fixed_pos(egui::pos2(12.0, below_bar))
             .interactable(false)
             .show(ctx, |ui| {
@@ -950,7 +950,7 @@ pub fn chrome(
         && let Some(s @ (SrViewState::Working | SrViewState::Preparing)) = &st.sr_state
     {
         let text = if *s == SrViewState::Working { tr().sr_working } else { tr().sr_preparing };
-        egui::Area::new(egui::Id::new("sr_busy"))
+        egui::Area::new(egui::Id::unique("sr_busy"))
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-14.0, -14.0))
             .order(egui::Order::Foreground)
             .interactable(false)
@@ -972,7 +972,7 @@ pub fn chrome(
     // (e.g. seeking quickly through very high-resolution pages). The previous
     // page stays on screen beneath it; this just signals the next one is coming.
     if st.loading && !library_view {
-        egui::Area::new(egui::Id::new("loading_overlay"))
+        egui::Area::new(egui::Id::unique("loading_overlay"))
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .interactable(false)
             .show(ctx, |ui| {
@@ -1000,7 +1000,7 @@ pub fn chrome(
     if let Some((name, reason)) = &st.failed
         && !library_view
     {
-        egui::Area::new(egui::Id::new("failed_overlay"))
+        egui::Area::new(egui::Id::unique("failed_overlay"))
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .interactable(false)
             .show(ctx, |ui| {
@@ -1036,7 +1036,7 @@ pub fn chrome(
         // at a fixed height as you step through zoom levels.
         let extra = msg.matches('\n').count() as f32;
         let row_h = ctx.fonts_mut(|f| f.row_height(&egui::FontId::proportional(15.0)));
-        egui::Area::new(egui::Id::new("toast"))
+        egui::Area::new(egui::Id::unique("toast"))
             .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -96.0 + extra * row_h))
             .order(egui::Order::Foreground)
             .interactable(false)
@@ -1100,7 +1100,7 @@ fn settings_window(ctx: &egui::Context, st: &mut UiState) {
     let t = tr();
     // Fixed id: egui keys a window by its title, which changes with the language.
     egui::Window::new(t.settings)
-        .id(egui::Id::new("settings_window"))
+        .id(egui::Id::unique("settings_window"))
         .collapsible(false)
         .resizable(false)
         .open(&mut open)
@@ -1666,7 +1666,7 @@ fn onboarding(ui: &mut egui::Ui, st: &mut UiState) {
         ui.spacing_mut().item_spacing = egui::vec2(0.0, 12.0);
         // The yosh mascot if it decoded; otherwise a book glyph.
         if let Some(tex) = &st.logo {
-            let [w, h] = tex.size();
+            let [w, h] = tex.resolution();
             let scale = 120.0 / h as f32;
             ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(
                 w as f32 * scale,

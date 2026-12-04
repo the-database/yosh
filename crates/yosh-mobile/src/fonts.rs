@@ -75,7 +75,7 @@ pub(crate) fn install_fonts(ctx: &egui::Context, platform: &dyn Platform, cjk_fa
 fn baseline_shift(primary: &egui::FontData, fallback: &egui::FontData) -> f32 {
     use skrifa::MetadataProvider;
     let em_metrics = |d: &egui::FontData| {
-        let font = skrifa::FontRef::from_index(&d.font, d.index).ok()?;
+        let font = skrifa::FontRef::from_index((*d.font).as_ref(), d.index).ok()?;
         let m = font.metrics(skrifa::instance::Size::unscaled(), skrifa::instance::LocationRef::default());
         let em = f32::from(m.units_per_em);
         // (ascent, line height), in em.
