@@ -132,6 +132,12 @@ pub struct Shell {
     /// Status-bar height in px (queried once, lazily); used to inset chrome under
     /// the bars. `None` until first queried.
     pub(crate) status_bar_px: Option<i32>,
+    /// The window is occluded (iOS: the app is in the background), where a platform that
+    /// keeps its App across a resume ([`Platform::rebuild_on_resume`] false) has shed its
+    /// memory and draws nothing.
+    pub(crate) backgrounded: bool,
+    /// A message on screen (a failed open or import) and when it goes away.
+    pub(crate) notice: Option<(String, Instant)>,
 }
 
 impl Shell {
@@ -232,12 +238,28 @@ impl Shell {
             applied_keep_on: None,
             parked_source: None,
             status_bar_px: None,
+            backgrounded: false,
+            notice: None,
         }
     }
 }
 
+/// How long a notice stays on screen.
+const NOTICE_TIME: Duration = Duration::from_secs(5);
+
 impl ApplicationHandler for Shell {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        // Back from a brief interruption on a platform whose surface survives it: the App,
+        // its GPU context and every texture are as they were. Only re-read what may have
+        // changed while away; a book handed over meanwhile opens on the next frame.
+        if !self.platform.rebuild_on_resume()
+            && let Some(app) = self.app.as_mut()
+        {
+            self.has_files = self.platform.has_library_access();
+            app.system_dark = self.platform.system_dark();
+            app.window.request_redraw();
+            return;
+        }
         let window = Arc::new(
             event_loop
                 .create_window(Window::default_attributes().with_title("yosh"))
@@ -367,7 +389,7 @@ impl ApplicationHandler for Shell {
         let auto_tier = device_tier(total_mb, max_khz);
         let perf = self.init_view.7;
         let tier = perf.tier().unwrap_or(auto_tier);
-        let budget = Budget::for_tier(tier, mem_budget_mb, cpus);
+        let budget = mobile_budget(tier, perf.tier().is_none(), mem_budget_mb, cpus);
         // One line with everything the tier decision rests on: a field report of a
         // device behaving badly should be diagnosable from logcat alone.
         log::info!(
@@ -463,13 +485,18 @@ impl ApplicationHandler for Shell {
             lang_pref: self.init_view.12,
             upscale_on,
             can_upscale,
+            can_change_library: self.platform.can_change_library(),
+            lib_label_cache: None,
             upscale_rx: None,
+            upscale_error: None,
             system_lang,
             spine_shadow_on: self.init_view.8,
             spine_shadow_strength: self.init_view.9,
             theme: self.init_view.6,
             perf,
             auto_tier,
+            applied_budget: (tier, perf.tier().is_none()),
+            sr_releasing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mem_budget_mb,
             cpus,
             system_dark: self.platform.system_dark(),
@@ -491,16 +518,20 @@ impl ApplicationHandler for Shell {
         // a resume-rebuild restores what was showing (the open book at its page, else the
         // library if it was up / is the home, else the empty-state card); a true first
         // launch resumes the most-recent book, else the configured library, else the card.
-        if self.picker_pending
+        let picked = if self.picker_pending
             && let Some(uri) = self.platform.take_picked()
         {
             self.picker_pending = false;
-            self.open_picked(&uri);
-        } else if let Some(uri) = self.platform.take_opened() {
-            // A book another app opened in this one (on a cold launch, the reason it
-            // started). Under it goes the book that was showing if it's still parked (no
-            // I/O), which a failed open leaves on screen; otherwise a failed open lands on
-            // the library rather than the empty-state card.
+            Some(uri)
+        } else {
+            None
+        };
+        if let Some(uri) = picked.or_else(|| self.platform.take_opened()) {
+            // A picker result (Android's picker is another activity, so it comes back
+            // through this rebuild), or a book another app opened in this one (on a cold
+            // launch, the reason it started). Under it goes the book that was showing if
+            // it's still parked (no I/O), which a failed open leaves on screen; otherwise
+            // a failed open lands on the library rather than the empty-state card.
             let under = match (rebuild_book, self.parked_source.take()) {
                 (Some(key), Some((k, src))) if k == key => {
                     self.open_comic(key, src);
@@ -516,10 +547,11 @@ impl ApplicationHandler for Shell {
             } else if !under {
                 self.open_library();
             }
-        } else if self.opening.is_some() {
+        } else if self.opening.is_some() || self.platform.pending_open().is_some() {
             // An open started before this rebuild (a book handed over just before the app
-            // came back) is still running: let it land rather than supersede it by
-            // reopening what was showing. The parked book goes under it if it's that one;
+            // came back), or a book the platform is still copying in (iOS "Open in" on a
+            // cold launch), is on its way: let it land rather than supersede it by
+            // reopening what was showing or the most recent book. The parked book goes under it if it's that one;
             // otherwise a failed open lands on the library.
             match (rebuild_book, self.parked_source.take()) {
                 (Some(key), Some((k, src))) if k == key => self.open_comic(key, src),
@@ -563,6 +595,23 @@ impl ApplicationHandler for Shell {
         window.request_redraw();
     }
 
+    /// The AI upscaler's idle release, as on desktop: wake at its deadline with no frame;
+    /// and the notice's expiry.
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        if let Some((_, until)) = &self.notice
+            && *until <= now
+        {
+            self.notice = None;
+            if let Some(app) = self.app.as_ref() {
+                app.window.request_redraw();
+            }
+        }
+        let sr = self.app.as_ref().and_then(|a| a.sr_idle_release(now));
+        let deadline = [sr, self.notice.as_ref().map(|n| n.1)].into_iter().flatten().min();
+        event_loop.set_control_flow(deadline.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
     fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
         // Persist the current position + library dir before the OS may kill us.
         // Everything is written **synchronously** here: the process can be killed
@@ -578,41 +627,14 @@ impl ApplicationHandler for Shell {
         self.dirty_since.get_or_insert_with(Instant::now);
         self.flush_saves(true);
         // Drop any half-finished gesture: the fingers that made it are long gone by
-        // the time we come back, and `resumed` rebuilds the whole `App` anyway. (Its
-        // 150 ms bounce windows would expire on their own; this just keeps a stale
-        // lock from surviving a background.)
+        // the time we come back. (Its 150 ms bounce windows would expire on their own;
+        // this just keeps a stale lock from surviving a background.)
         self.gestures = TouchGestures::new();
-        // Stop decoding. Android may leave a backgrounded app alive for *hours*
-        // before it needs the memory, and an unparked pool would spend all of it
-        // grinding the whole-volume thumbnail tail at 8 threads — burning battery
-        // into textures no one can see. `park` also makes the work already in
-        // flight abandon at its next yield point, so this takes effect in
-        // milliseconds rather than after the current decode.
-        //
-        // (Today's `resumed` drops the whole App anyway, so nothing ever calls
-        // `unpark` — the park matters for the window *between* the two, which is
-        // the part that can last hours.)
-        if let Some(app) = self.app.as_mut() {
-            if let Some(pool) = &app.reader.pool {
-                pool.park();
-            }
-            // Give back the upscaler's models and GPU memory while away (refused if a page
-            // is still mid-inference; `resumed` makes a new upscaler anyway).
-            if let Some(up) = &app.reader.upscaler {
-                up.release_gpu();
-            }
-            // A start still in flight would hold its GPU context all the while (no frame
-            // polls it): discard it, off this thread. `resumed` starts a new one.
-            if let Some(rx) = app.upscale_rx.take() {
-                std::thread::spawn(move || drop(rx));
-            }
-            // The LQ preview tier is the single biggest thing we hold (up to
-            // `lq_cap` GPU textures for the whole volume) and the most rebuildable:
-            // shed it so the OS has less reason to kill us while we're away.
-            app.reader.lq_cache.clear();
-            // Both of the above invalidate the prefetch memo — the next foreground
-            // frame must rebuild the job list and the thumbnail tail from scratch.
-            app.reader.invalidate_jobs();
+        // Where `resumed` rebuilds everything, shed now. Elsewhere (iOS) a suspend is
+        // also every brief interruption, and the App stays: the window's occlusion
+        // (entering the background) sheds instead.
+        if self.platform.rebuild_on_resume() {
+            self.shed_for_background();
         }
     }
 
@@ -635,13 +657,19 @@ impl ApplicationHandler for Shell {
             // textures *into* the pool, so clearing the pool first would just refill
             // it with what we are trying to give back.
             app.reader.tex_pool.clear();
+            // AI upscaling: the kept model outputs (full-size, up to half the slice) and
+            // the models' GPU memory; pages re-upscale as they come into reach.
+            if let Some(pool) = &app.reader.pool {
+                pool.retain_sr_masters(|_| false);
+            }
+            app.release_upscaler_gpu();
             // The thumbnails just went away; the next frame's prefetch has to
             // reconsider them from scratch rather than trust its memo.
             app.reader.invalidate_jobs();
             app.window.request_redraw();
         }
         log::warn!(
-            "memory warning: shed {shed_lq} LQ previews + the texture pool{}",
+            "memory warning: shed {shed_lq} LQ previews, the texture pool, upscaled outputs{}",
             if dropped_park { " + the parked source" } else { "" },
         );
     }
@@ -666,6 +694,8 @@ impl ApplicationHandler for Shell {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
+                // the bars' height follows rotation and window size (iPhone, Stage Manager)
+                self.status_bar_px = None;
                 if let Some(app) = self.app.as_mut() {
                     app.config.width = size.width.max(1);
                     app.config.height = size.height.max(1);
@@ -680,6 +710,17 @@ impl ApplicationHandler for Shell {
                 ..
             }) => self.handle_touch(phase, id, location.x, location.y, egui_consumed),
             WindowEvent::KeyboardInput { event, .. } => self.handle_key(&event, egui_consumed),
+            WindowEvent::Occluded(occluded) if !self.platform.rebuild_on_resume() => {
+                if occluded && !self.backgrounded {
+                    self.backgrounded = true;
+                    self.shed_for_background();
+                } else if !occluded && self.backgrounded {
+                    self.backgrounded = false;
+                    self.back_to_foreground();
+                }
+            }
+            // No GPU work in the background (iOS ends an app that submits any).
+            WindowEvent::RedrawRequested if self.backgrounded => {}
             WindowEvent::RedrawRequested => {
                 // A picker result may have landed while we were backgrounded.
                 if self.picker_pending
@@ -690,18 +731,21 @@ impl ApplicationHandler for Shell {
                 } else if let Some(uri) = self.platform.take_opened() {
                     self.open_handed(&uri);
                 }
+                if let Some(e) = self.platform.take_error() {
+                    self.show_notice(e);
+                }
                 // The single drain point for everything the shell's background
                 // threads produce (opens, sibling listings, recents existence).
                 self.poll_background();
                 // Advance an inertial scroll glide (if any) before drawing this frame.
                 self.tick_scroll_fling();
                 let has_files = self.has_files;
-                // Status-bar height (queried once; constant). Chrome is inset by it
+                // Status-bar height (queried on the first frame after each resize). Chrome is inset by it
                 // while the bars are shown so they don't cover the top buttons.
                 let status_px = *self
                     .status_bar_px
                     .get_or_insert_with(|| self.platform.top_inset_px());
-                let opening = self.opening.clone();
+                let opening = self.opening.clone().or_else(|| self.platform.pending_open());
                 let open_gen = self.open_gen;
                 let reqs = match &mut self.app {
                     Some(app) => app.render(
@@ -709,6 +753,7 @@ impl ApplicationHandler for Shell {
                         status_px,
                         opening.as_deref(),
                         open_gen,
+                        self.notice.as_ref().map(|(m, _)| m.as_str()),
                         LibCtx {
                             progress: &self.progress,
                             positions: &self.positions,
@@ -820,8 +865,9 @@ impl Shell {
                         continue; // superseded by a newer open
                     }
                     self.opening = None;
-                    self.opening_key = None;
+                    let key = self.opening_key.take();
                     let fallback = std::mem::take(&mut self.resume_fallback);
+                    let name = key.as_deref().map(book_display_name).unwrap_or_default();
                     match res {
                         Ok((key, src)) if !src.is_empty() => {
                             log::info!("open {key}: {} pages", src.len());
@@ -829,10 +875,12 @@ impl Shell {
                         }
                         Ok((key, _)) => {
                             log::warn!("no images found in {key}");
+                            self.show_notice((tr().couldnt_open)(&name));
                             self.after_failed_open(fallback);
                         }
                         Err(e) => {
                             log::error!("open failed: {e}");
+                            self.show_notice(format!("{}: {e}", (tr().couldnt_open)(&name)));
                             self.after_failed_open(fallback);
                         }
                     }
@@ -873,6 +921,57 @@ impl Shell {
         }
         while let Ok(ok) = self.recents_ok_rx.try_recv() {
             self.recents_ok = ok;
+        }
+    }
+
+    /// Stop work and give back what's cheapest to rebuild while away.
+    ///
+    /// Stop decoding: Android may leave a backgrounded app alive for *hours* before it
+    /// needs the memory, and an unparked pool would spend all of it grinding the
+    /// whole-volume thumbnail tail at 8 threads, burning battery into textures no one
+    /// can see. `park` also makes the work already in flight abandon at its next yield
+    /// point, so this takes effect in milliseconds rather than after the current decode.
+    fn shed_for_background(&mut self) {
+        let Some(app) = self.app.as_mut() else { return };
+        log::info!("background: parking the pool, dropping the upscaler and the LQ tier");
+        app.reader.stop_fling();
+        if let Some(pool) = &app.reader.pool {
+            pool.park();
+        }
+        // The upscaler, its models and GPU memory, and any start in flight: dropped on a
+        // worker, which frees the device once a page mid-inference finishes (a release
+        // would be refused then, and nothing would retry it). Coming back starts a new one.
+        app.drop_upscaler();
+        // The LQ preview tier is the single biggest thing we hold (up to `lq_cap` GPU
+        // textures for the whole volume) and the most rebuildable: shed it so the OS has
+        // less reason to kill us while we're away.
+        app.reader.lq_cache.clear();
+        // Both of the above invalidate the prefetch memo: the next foreground frame must
+        // rebuild the job list and the thumbnail tail from scratch.
+        app.reader.invalidate_jobs();
+    }
+
+    /// Undo [`Self::shed_for_background`] where the App was kept: thaw the pool, start the
+    /// upscaler again if it's on, re-read the OS theme, and draw.
+    fn back_to_foreground(&mut self) {
+        let Some(app) = self.app.as_mut() else { return };
+        log::info!("foreground: unparking the pool, restarting the upscaler if it's on");
+        if let Some(pool) = &app.reader.pool {
+            pool.unpark();
+        }
+        if app.upscale_on && app.can_upscale && app.reader.upscaler.is_none() && app.upscale_rx.is_none() {
+            app.start_upscaler();
+        }
+        app.system_dark = self.platform.system_dark();
+        app.reader.invalidate_jobs();
+        app.window.request_redraw();
+    }
+
+    /// Show `msg` over whatever is on screen for a few seconds.
+    pub(crate) fn show_notice(&mut self, msg: String) {
+        self.notice = Some((msg, Instant::now() + NOTICE_TIME));
+        if let Some(app) = self.app.as_ref() {
+            app.window.request_redraw();
         }
     }
 

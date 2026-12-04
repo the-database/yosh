@@ -349,6 +349,8 @@ struct State {
     // AI upscaling add-on (see `addon.rs`): the background start's result, and the
     // status line the Settings panel shows.
     upscale_rx: Option<std::sync::mpsc::Receiver<addon::Started>>,
+    /// An idle or park release of the upscaler's GPU memory is running on a worker.
+    sr_releasing: Arc<std::sync::atomic::AtomicBool>,
     upscale_status: addon::Status,
     /// What was tried first couldn't start: TensorRT-RTX, or (Auto) CUDA on a GPU that needs
     /// TensorRT.
@@ -1213,6 +1215,7 @@ impl ApplicationHandler for App {
             updating: false,
             update_error: None,
             upscale_rx: None,
+            sr_releasing: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             upscale_status: addon::Status::Off,
             upscale_fallback: None,
             upscale_has_trt: true,
@@ -1472,11 +1475,7 @@ impl ApplicationHandler for App {
             // once released it reports no deadline, and a refusal waits for the next
             // wake, so this never spins).
             match state.sr_release_deadline() {
-                Some(t) if t <= now => {
-                    if let Some(up) = &state.reader.upscaler {
-                        up.release_gpu();
-                    }
-                }
+                Some(t) if t <= now => state.release_upscaler_gpu(),
                 Some(t) => next = Some(next.map_or(t, |n: Instant| n.min(t))),
                 None => {}
             }
@@ -1908,8 +1907,13 @@ impl State {
     /// setting is on and the add-on is installed, it starts in the background and
     /// `poll_background` installs it on the reader.
     fn start_upscaler(&mut self) {
+        // The old one's last reference closes its models and frees the device: on a worker.
+        let old = self.reader.upscaler.take();
         self.reader.set_upscaler(None);
-        self.upscale_rx = None;
+        let rx = self.upscale_rx.take();
+        if old.is_some() || rx.is_some() {
+            std::thread::spawn(move || drop((old, rx)));
+        }
         self.upscale_status = addon::Status::Off;
         self.upscale_fallback = None;
         let dir = config::addon_dir();
@@ -3119,9 +3123,22 @@ impl State {
         // AI upscaling: nothing new gets upscaled while hidden, so give its GPU
         // memory back now (refused while a page is mid-inference or an engine is
         // building: the idle release in `about_to_wait` gets it then).
-        if let Some(up) = &self.reader.upscaler {
-            up.release_gpu();
+        self.release_upscaler_gpu();
+    }
+
+    /// Give the upscaler's GPU memory back on a worker: closing its models and contexts can
+    /// wait for a model load or an engine build, which must not stall the UI thread.
+    fn release_upscaler_gpu(&self) {
+        use std::sync::atomic::Ordering;
+        let Some(up) = self.reader.upscaler.clone() else { return };
+        if self.sr_releasing.swap(true, Ordering::AcqRel) {
+            return;
         }
+        let flag = self.sr_releasing.clone();
+        std::thread::spawn(move || {
+            up.release_gpu();
+            flag.store(false, Ordering::Release);
+        });
     }
 
     /// When the running upscaler, idle, gives its GPU memory back (`SR_IDLE_RELEASE`

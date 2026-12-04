@@ -467,6 +467,20 @@ pub(crate) fn opening_card(ctx: &egui::Context, name: &str) {
         });
 }
 
+/// A short message (a failed open or import) near the bottom, over everything.
+pub(crate) fn notice_card(ctx: &egui::Context, msg: &str) {
+    egui::Area::new(egui::Id::unique("notice"))
+        .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -96.0))
+        .order(egui::Order::Foreground)
+        .interactable(false)
+        .show(ctx, |ui| {
+            translucent_popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width((ctx.content_rect().width() * 0.85).min(480.0));
+                ui.label(egui::RichText::new(msg).size(15.0));
+            });
+        });
+}
+
 /// One volume in a series row: cover (faded when finished, thin progress bar
 /// when started, highlight stroke when currently open) + truncated name.
 /// Clicking opens it.
@@ -737,7 +751,7 @@ pub(crate) fn options_popup(
     theme: ThemePref,
     perf: PerfPref,
     // AI upscaling on/off; `None` hides the row (the platform has none).
-    ai: Option<bool>,
+    ai: Option<AiRow>,
     rotation: u8,
     set_dir: &mut Option<Direction>,
     set_layout: &mut Option<LayoutMode>,
@@ -1041,7 +1055,8 @@ pub(crate) fn options_popup(
                         .color(egui::Color32::from_white_alpha(150)),
                     );
 
-                    if let Some(on) = ai {
+                    if let Some(row) = ai {
+                        let on = row.on;
                         ui.label(egui::RichText::new(t.ai_upscaling).strong());
                         ui.horizontal(|ui| {
                             if ui.selectable_label(on, egui::RichText::new(t.on).size(16.0)).clicked() {
@@ -1051,10 +1066,30 @@ pub(crate) fn options_popup(
                                 *set_ai = Some(false);
                             }
                         });
+                        let status = if !on {
+                            None
+                        } else if row.starting {
+                            Some(t.upscale_starting.to_string())
+                        } else {
+                            row.error.as_deref().map(t.upscale_error)
+                        };
+                        if let Some(s) = status {
+                            ui.label(egui::RichText::new(s).size(12.0).color(egui::Color32::from_white_alpha(150)));
+                        }
                     }
                 });
             });
         });
+}
+
+/// The AI upscaling row's state (shown only where the platform has it).
+#[derive(Clone)]
+pub(crate) struct AiRow {
+    pub(crate) on: bool,
+    /// An upscaler start is running.
+    pub(crate) starting: bool,
+    /// Why the last start failed.
+    pub(crate) error: Option<String>,
 }
 
 /// Decode the embedded yosh mascot logo for the "no comic open" card. The PNG is
