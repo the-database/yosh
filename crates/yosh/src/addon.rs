@@ -289,7 +289,7 @@ fn pick_device(
         Err(e) => return Pick::Next { err: Some(e), needs_trt: None },
     };
     let state = |d: &yosh_engine::sr::aji::Device| match backend {
-        Backend::DirectMl | Backend::Metal => CudaState::Full,
+        Backend::DirectMl | Backend::Vulkan | Backend::Metal | Backend::Qnn => CudaState::Full,
         Backend::TensorRtRtx => crate::cuda::cuda_state(d.compute_capability, true, false),
         Backend::TensorRt => rt.state(d.compute_capability),
     };

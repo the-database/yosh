@@ -7,12 +7,18 @@
 //! flags, theme, locale, volume), the app's private data dir, and the kernel's
 //! `/proc` + sysfs files for the device tier.
 //!
+//! AI upscaling, when the APK bundles it (`stage-upscale.ps1`): libaji's dispatcher with its
+//! NPU backend (`aji_qnn` and the QNN runtime) and/or its Vulkan backend in `lib/arm64-v8a/`,
+//! the models in `assets/upscale-models/`, copied to the data dir's `upscale/models/` when the
+//! upscaler starts (libaji opens models by path).
+//!
 //! The whole crate is Android-only; the desktop shell is `crates/yosh`.
 #![cfg(target_os = "android")]
 
-use std::path::PathBuf;
+use std::ffi::CString;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use jni::objects::{JObject, JString, JValue};
 use jni::{jni_sig, jni_str, JavaVM};
@@ -21,8 +27,11 @@ use winit::keyboard::KeyCode;
 use winit::platform::android::activity::AndroidApp;
 use winit::platform::android::EventLoopBuilderExtAndroid;
 
+use yosh_engine::pool::Waker;
 use yosh_engine::source::{PageSource, ZipSource};
-use yosh_mobile::{PickedJob, Platform, Shell};
+use yosh_engine::sr::aji::{Aji, AjiUpscaler, Backend};
+use yosh_engine::sr::Upscaler;
+use yosh_mobile::{LoggedUpscaler, PickedJob, Platform, Shell, UpscalerJob};
 
 /// Entry point android-activity calls on the native-activity thread.
 #[unsafe(no_mangle)]
@@ -143,6 +152,113 @@ impl Platform for AndroidPlatform {
             adjust_volume(&self.app, adj);
         }
     }
+    fn can_upscale(&self) -> bool {
+        upscale_backend().is_some() && !bundled_models(&self.app).is_empty()
+    }
+    /// libaji from the APK's native libraries on [`upscale_backend`]'s first device, and the
+    /// add-on folder `upscale/` in the data dir (the bundled models copied to its `models/`, the
+    /// cache, NPU graphs included, in its `cache/`). Copying the models, loading the library and
+    /// opening the context all run in the job, on the shell's worker thread.
+    fn upscaler(&self, waker: Option<Waker>) -> Option<UpscalerJob> {
+        let app = self.app.clone();
+        let data = self.app.internal_data_path();
+        Some(Box::new(move || {
+            let (lib, backend) = upscale_backend().ok_or("no bundled libaji")?;
+            let dir = data.ok_or("no data dir")?.join("upscale");
+            sync_models(&app, &dir.join("models"))?;
+            let aji = Aji::load(&lib)?;
+            let dev = aji.devices(backend)?.into_iter().next().ok_or_else(|| format!("no {} device", backend.label()))?;
+            log::info!("upscale: {} on {}", backend.label(), dev.name);
+            let rules = yosh_engine::sr::rules::default_rules();
+            let up = AjiUpscaler::with_aji(aji, &dir, backend, &dev, rules, waker)?;
+            Ok(Arc::new(LoggedUpscaler(up)) as Arc<dyn Upscaler>)
+        }))
+    }
+}
+
+// --- AI upscaling --------------------------------------------------------------
+
+/// Where the APK's bundled models live (`assets/`).
+const MODELS_ASSET_DIR: &str = "upscale-models";
+
+/// The folder the APK's native libraries were extracted to (`extractNativeLibs`, found as
+/// this library's own folder in `/proc/self/maps`) and the backend to run there: the NPU
+/// (`libaji_qnn.so`) on a device with Qualcomm's FastRPC (`libcdsprpc.so`, Snapdragon), else
+/// Vulkan (`libaji_vk.so`) when the APK has it. `None`: no libaji dispatcher, or neither
+/// backend fits. The dispatcher loads its backends from beside itself.
+fn upscale_backend() -> Option<(PathBuf, Backend)> {
+    static PICK: OnceLock<Option<(PathBuf, Backend)>> = OnceLock::new();
+    PICK.get_or_init(|| {
+        let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
+        let me = maps
+            .lines()
+            .filter_map(|l| l.split_whitespace().nth(5))
+            .find(|p| p.ends_with("/libyosh_android.so"))?;
+        let dir = Path::new(me).parent()?.to_path_buf();
+        let has = |f: &str| dir.join(f).is_file();
+        if !has("libaji.so") {
+            return None;
+        }
+        let fastrpc = Path::new("/vendor/lib64/libcdsprpc.so").is_file();
+        let backend = if has("libaji_qnn.so") && fastrpc {
+            Backend::Qnn
+        } else if has("libaji_vk.so") {
+            Backend::Vulkan
+        } else {
+            return None;
+        };
+        Some((dir, backend))
+    })
+    .clone()
+}
+
+/// The `.onnx` files in the APK's `assets/upscale-models/`.
+fn bundled_models(app: &AndroidApp) -> Vec<String> {
+    let Ok(dir) = CString::new(MODELS_ASSET_DIR) else { return Vec::new() };
+    let Some(list) = app.asset_manager().open_dir(&dir) else { return Vec::new() };
+    list.filter_map(|n| n.into_string().ok()).filter(|n| n.ends_with(".onnx")).collect()
+}
+
+/// Make `dst` hold exactly the bundled models: each copied out of the APK unless a file of
+/// the same size is there (a new APK with a changed model of the same size keeps the old
+/// file), and `.onnx` files the APK no longer has deleted. A copy goes through a `.part`
+/// file, so an interrupted one is never taken for a model.
+fn sync_models(app: &AndroidApp, dst: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    std::fs::create_dir_all(dst).map_err(|e| err(dst, e))?;
+    let names = bundled_models(app);
+    if names.is_empty() {
+        return Err("no bundled models".into());
+    }
+    let am = app.asset_manager();
+    for name in &names {
+        let path = CString::new(format!("{MODELS_ASSET_DIR}/{name}")).map_err(|e| e.to_string())?;
+        let mut asset = am.open(&path).ok_or_else(|| format!("asset {name} missing"))?;
+        let out = dst.join(name);
+        let len = asset.length() as u64;
+        if std::fs::metadata(&out).map(|m| m.len()).ok() == Some(len) {
+            continue;
+        }
+        let part = dst.join(format!("{name}.part"));
+        let t = std::time::Instant::now();
+        let mut f = std::fs::File::create(&part).map_err(|e| err(&part, e))?;
+        std::io::copy(&mut asset, &mut f).map_err(|e| err(&part, e))?;
+        f.flush().map_err(|e| err(&part, e))?;
+        drop(f);
+        std::fs::rename(&part, &out).map_err(|e| err(&out, e))?;
+        log::info!("upscale: copied {name} ({} MB) in {} ms", len >> 20, t.elapsed().as_millis());
+    }
+    if let Ok(rd) = std::fs::read_dir(dst) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let stale = (n.ends_with(".onnx") && !names.contains(&n)) || n.ends_with(".part");
+            if stale {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 // --- JNI bridge to YoshActivity ---------------------------------------------

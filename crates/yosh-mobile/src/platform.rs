@@ -1,6 +1,9 @@
 //! The OS seam: what the shell asks of the platform crate.
 
 use super::*;
+use yosh_engine::sr::native::NativeReport;
+use yosh_engine::sr::rules::SrRule;
+use yosh_engine::sr::{SrFallback, SrOutcome};
 
 /// The slow half of opening a picked document: read and parse it into a page
 /// source. Built on the UI thread by [`Platform::open_picked`], run on the open
@@ -117,5 +120,57 @@ pub trait Platform: 'static {
     /// doesn't promise it across updates.)
     fn relocatable_library(&self) -> bool {
         false
+    }
+}
+
+/// An upscaler that logs one line per page (size, model, time): on a device the log is
+/// the only place that shows what upscaling costs. For a platform's [`Platform::upscaler`].
+pub struct LoggedUpscaler<U>(pub U);
+
+impl<U: Upscaler> Upscaler for LoggedUpscaler<U> {
+    fn upscale(
+        &self,
+        w: u32,
+        h: u32,
+        channels: u32,
+        pixels: &[u8],
+        target_scale: f32,
+        cancel: &dyn Fn() -> bool,
+    ) -> SrOutcome {
+        let t = Instant::now();
+        let out = self.0.upscale(w, h, channels, pixels, target_scale, cancel);
+        let ms = t.elapsed().as_millis();
+        match &out {
+            SrOutcome::Done { scale, model, .. } => log::info!("upscale: {w}x{h} x{scale} {model}: {ms} ms"),
+            SrOutcome::Skip => log::info!("upscale: {w}x{h}: no model"),
+            SrOutcome::NotReady => log::info!("upscale: {w}x{h}: not ready"),
+            SrOutcome::Cancelled => log::info!("upscale: {w}x{h}: cancelled after {ms} ms"),
+            SrOutcome::Failed(e) => log::warn!("upscale: {w}x{h}: {e}"),
+        }
+        out
+    }
+    fn epoch(&self) -> u64 {
+        self.0.epoch()
+    }
+    fn model_for(&self, src_h: u32, gray: bool, target_scale: f32) -> Option<Arc<str>> {
+        self.0.model_for(src_h, gray, target_scale)
+    }
+    fn auto_levels(&self, src_h: u32, gray: bool, target_scale: f32) -> bool {
+        self.0.auto_levels(src_h, gray, target_scale)
+    }
+    fn set_rules(&self, rules: Vec<SrRule>) {
+        self.0.set_rules(rules)
+    }
+    fn fallback(&self) -> Option<SrFallback> {
+        self.0.fallback()
+    }
+    fn native_kernels(&self) -> Option<NativeReport> {
+        self.0.native_kernels()
+    }
+    fn release_gpu(&self) -> bool {
+        self.0.release_gpu()
+    }
+    fn idle_since(&self) -> Option<Instant> {
+        self.0.idle_since()
     }
 }

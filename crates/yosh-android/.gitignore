@@ -3,3 +3,5 @@ out/
 # Persistent debug-signing key (kept out of out/ so the signature is stable across
 # builds; regenerated on first build if missing).
 debug.keystore
+# AI upscaling staged by stage-upscale.ps1 (libaji + models), bundled when present
+upscale/

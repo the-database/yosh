@@ -26,7 +26,8 @@ rar = ["yosh-mobile/rar"]
 yosh-mobile = { path = "../yosh-mobile" }
 # RAR is dropped on Android unless `rar` is on (its bundled C++ won't
 # cross-compile from Windows); folder / CBZ / 7z page sources remain.
-yosh-engine = { path = "../yosh-engine", default-features = false }
+# `sr`: the AI upscaler over libaji, loaded at run time when the APK bundles it.
+yosh-engine = { path = "../yosh-engine", default-features = false, features = ["sr"] }
 winit = { version = "0.30.13", features = ["android-native-activity"] }
 android_logger = "0.15"
 log = "0.4"
