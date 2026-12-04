@@ -1185,9 +1185,20 @@ impl Upscaler for AjiUpscaler {
         released
     }
 
+    /// Never waits: the shells ask on the UI thread, and `primary` holds `ctx` while it
+    /// reopens a context. A context being opened (the lock taken) is busy, not idle.
     fn idle_since(&self) -> Option<Instant> {
-        let open = self.ctx.lock().unwrap_or_else(|e| e.into_inner()).is_some()
-            || self.fallback.as_ref().is_some_and(|f| f.ctx.lock().unwrap_or_else(|e| e.into_inner()).is_some());
+        fn open<T>(m: &Mutex<Option<T>>) -> Result<bool, ()> {
+            match m.try_lock() {
+                Ok(c) => Ok(c.is_some()),
+                Err(std::sync::TryLockError::Poisoned(e)) => Ok(e.into_inner().is_some()),
+                Err(std::sync::TryLockError::WouldBlock) => Err(()),
+            }
+        }
+        let open = match (open(&self.ctx), self.fallback.as_ref().map(|f| open(&f.ctx))) {
+            (Err(()), _) | (_, Some(Err(()))) => return None,
+            (Ok(a), b) => a || b == Some(Ok(true)),
+        };
         (open && self.active.load(Ordering::Acquire) == 0)
             .then(|| *self.last_used.lock().unwrap_or_else(|e| e.into_inner()))
     }

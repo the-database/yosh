@@ -547,10 +547,11 @@ impl ApplicationHandler for Shell {
             } else if !under {
                 self.open_library();
             }
-        } else if self.opening.is_some() {
+        } else if self.opening.is_some() || self.platform.pending_open().is_some() {
             // An open started before this rebuild (a book handed over just before the app
-            // came back) is still running: let it land rather than supersede it by
-            // reopening what was showing. The parked book goes under it if it's that one;
+            // came back), or a book the platform is still copying in (iOS "Open in" on a
+            // cold launch), is on its way: let it land rather than supersede it by
+            // reopening what was showing or the most recent book. The parked book goes under it if it's that one;
             // otherwise a failed open lands on the library.
             match (rebuild_book, self.parked_source.take()) {
                 (Some(key), Some((k, src))) if k == key => self.open_comic(key, src),
