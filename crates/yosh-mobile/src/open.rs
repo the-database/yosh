@@ -247,10 +247,27 @@ impl Shell {
     /// slow part — reading and parsing the whole archive — which runs on the open
     /// worker. A multi-hundred-MB SAF archive used to slurp on the UI thread, which
     /// is an ANR with a progress bar drawn on it.
-    pub(crate) fn open_picked(&mut self, uri: &str) {
-        let Some(job) = self.platform.open_picked(uri) else { return };
+    /// `false`: the platform couldn't resolve it (already logged), and nothing started.
+    pub(crate) fn open_picked(&mut self, uri: &str) -> bool {
+        let Some(job) = self.platform.open_picked(uri) else { return false };
         let key = uri.to_string();
         self.start_open(Some(key.clone()), move || Ok((key, job()?)));
+        true
+    }
+
+    /// Open a book handed over while the app runs (a picker result, or a book another app
+    /// opened in this one): it shows over the library, if that's up, and a failed open goes
+    /// back to it. (A resume rebuild handles the ones that arrive with it; see `resumed`.)
+    pub(crate) fn open_handed(&mut self, uri: &str) {
+        if !self.open_picked(uri) {
+            return;
+        }
+        if let Some(app) = self.app.as_mut()
+            && app.library_view
+        {
+            app.library_view = false;
+            self.resume_fallback = true; // after: start_open clears it
+        }
     }
 }
 
