@@ -141,6 +141,11 @@ pub(crate) struct App {
     /// AI upscaling switched on (persisted; meaningful where `Platform::can_upscale`). The
     /// reader holds the upscaler while it's on.
     pub(crate) upscale_on: bool,
+    /// [`Platform::can_upscale`], asked once when the App is built (iOS stats a file).
+    pub(crate) can_upscale: bool,
+    /// An upscaler start running off the UI thread ([`App::start_upscaler`]); dropping it
+    /// (switched off, or a newer start) discards its result.
+    pub(crate) upscale_rx: Option<Receiver<Option<Arc<dyn Upscaler>>>>,
     /// The tier the hardware probe chose, used whenever `perf` is `Auto`. Probed
     /// once per GPU build (a resume re-probes, which is free and correct).
     pub(crate) auto_tier: DeviceTier,
@@ -355,6 +360,63 @@ impl App {
         self.view_dirty = true;
     }
 
+    /// Start the AI upscaler on a worker thread: loading the library and opening the GPU
+    /// context would stall frames on this one. Pages show plain meanwhile, and
+    /// [`App::poll_upscaler`] installs it when it's ready.
+    pub(crate) fn start_upscaler(&mut self) {
+        let Some(job) = self.platform.upscaler(self.frame_waker.clone()) else {
+            self.upscale_rx = None;
+            self.upscaler_failed();
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = self.frame_waker.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+            if let Some(w) = &wake {
+                w();
+            }
+        });
+        self.upscale_rx = Some(rx);
+    }
+
+    /// Install the upscaler a [`App::start_upscaler`] made, once it's ready.
+    fn poll_upscaler(&mut self) {
+        let Some(rx) = &self.upscale_rx else { return };
+        let up = match rx.try_recv() {
+            Ok(up) => up,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => None, // the start panicked
+        };
+        self.upscale_rx = None;
+        match up {
+            Some(up) => self.install_upscaler(Some(up)),
+            None => self.upscaler_failed(),
+        }
+    }
+
+    /// One that couldn't start (the platform logged why) shows and saves Off, so it isn't
+    /// retried on every resume.
+    fn upscaler_failed(&mut self) {
+        self.upscale_on = false;
+        self.persist_view();
+        self.window.request_redraw();
+    }
+
+    /// Hand the reader its upscaler (or none): upscaled pages revert in place without one,
+    /// and the pages in reach are queued with one.
+    fn install_upscaler(&mut self, up: Option<Arc<dyn Upscaler>>) {
+        let old = self.reader.upscaler.take();
+        self.reader.set_upscaler(up);
+        // The last reference closes its models and frees the GPU device: not on this thread.
+        if let Some(old) = old {
+            std::thread::spawn(move || drop(old));
+        }
+        self.reader.invalidate_jobs();
+        self.reader.prefetch();
+        self.window.request_redraw();
+    }
+
     /// Apply the performance profile to the live reader — **no book reopen**. The
     /// budget's fields are all runtime-settable: the window sizes are plain fields,
     /// both caches and the texture pool can be re-capped in place (evicting down
@@ -433,6 +495,7 @@ impl App {
         lib: LibCtx<'_>,
     ) -> FrameReqs {
         self.frame_no += 1;
+        self.poll_upscaler();
         // Resolved chrome theme this frame: drives the page-letterbox clear color
         // (below) and egui's visuals (set at the top of the egui run). The seekbar's
         // hardcoded colors read it back off `ui.visuals().dark_mode`.
@@ -626,7 +689,7 @@ impl App {
         let cur_theme = self.theme;
         let cur_perf = self.perf;
         // AI upscaling row: shown only where the platform has it.
-        let cur_ai = self.platform.can_upscale().then_some(self.upscale_on);
+        let cur_ai = self.can_upscale.then_some(self.upscale_on);
         let cur_rotation = self.reader.rotation;
         let drag_seam = self.reader.drag_seam();
         let cur_zoom = self.reader.zoom;
@@ -1270,14 +1333,16 @@ impl App {
         if let Some(on) = set_ai
             && on != self.upscale_on
         {
-            // Off drops the upscaler (its models and GPU memory) and reverts upscaled pages
-            // in place; on makes one and queues the pages in reach, and stays off if it
-            // can't start (logged).
-            let up = if on { self.platform.upscaler(self.frame_waker.clone()) } else { None };
-            self.upscale_on = up.is_some();
-            self.reader.set_upscaler(up);
-            self.reader.invalidate_jobs();
-            self.reader.prefetch();
+            // On starts an upscaler off the UI thread (pages upscale once it's ready; one
+            // that can't start turns this back off). Off drops it, or the start in flight,
+            // with its models and GPU memory, and reverts upscaled pages in place.
+            self.upscale_on = on;
+            if on {
+                self.start_upscaler();
+            } else {
+                self.upscale_rx = None;
+                self.install_upscaler(None);
+            }
             self.persist_view();
             self.window.request_redraw();
         }

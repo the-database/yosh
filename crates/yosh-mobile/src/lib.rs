@@ -67,5 +67,5 @@ use library::*;
 use app::*;
 use ui::*;
 
-pub use platform::{PickedJob, Platform};
+pub use platform::{PickedJob, Platform, UpscalerJob};
 pub use shell::Shell;
