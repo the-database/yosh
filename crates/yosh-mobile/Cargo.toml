@@ -23,9 +23,9 @@ winit = "0.30.13"
 log = "0.4"
 # egui chrome (seekbar / library). egui-winit's default features pull arboard
 # (clipboard) + webbrowser (links) — neither applies on mobile, so disable them.
-egui = "0.36"
-egui-wgpu = "0.36"
-egui-winit = { version = "0.36", default-features = false }
+egui = "0.37"
+egui-wgpu = "0.37"
+egui-winit = { version = "0.37", default-features = false }
 # Phosphor icon font for the seekbar buttons. Pure-Rust (embeds a TTF, no C deps).
 # Use the solid `fill` weight (chunky, PerfectViewer-style) only — not the default
 # thin `regular`. Installed as a Proportional-family fallback (see the font setup)
