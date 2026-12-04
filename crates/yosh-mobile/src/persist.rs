@@ -128,6 +128,7 @@ impl Shell {
                 app.reader.fit_no_upscale,
                 app.vol_keys,
                 app.lang_pref,
+                app.upscale_on,
             );
         }
         if std::mem::take(&mut self.dirty_libroot)
@@ -198,7 +199,7 @@ fn write_atomic(path: &Path, contents: &str) {
 /// The persisted viewing options, in `view.txt`'s positional order: direction,
 /// layout mode, fit, page-turn animation, scroll mode, resume-on-startup, chrome
 /// theme, performance profile, spine shadow on/off, spine-shadow strength,
-/// no-upscale fit, volume keys turn pages.
+/// no-upscale fit, volume keys turn pages, UI language, AI upscaling.
 pub(crate) type InitView = (
     Direction,
     LayoutMode,
@@ -213,6 +214,7 @@ pub(crate) type InitView = (
     bool,
     VolKeys,
     Option<Lang>,
+    bool,
 );
 
 /// Load the persisted per-comic positions (one `index\tkey` line each).
@@ -233,6 +235,7 @@ pub(crate) fn load_view(path: &Path) -> InitView {
     let mut no_upscale = false;
     let mut vol_keys = VolKeys::Off;
     let mut lang = None;
+    let mut ai = false;
     if let Ok(s) = std::fs::read_to_string(path) {
         let t: Vec<&str> = s.trim().split(',').collect();
         if t.first() == Some(&"ltr") {
@@ -274,12 +277,14 @@ pub(crate) fn load_view(path: &Path) -> InitView {
         vol_keys = VolKeys::parse(t.get(11));
         // 13th slot: UI language token; absent or "system" ⇒ follow the OS.
         lang = t.get(12).and_then(|tok| Lang::from_token(tok));
+        // 14th slot: AI upscaling (where the platform has it); absent (older files) ⇒ off.
+        ai = t.get(13) == Some(&"ai");
     }
-    (dir, lay, fit, anim, scroll, resume, theme, perf, spine, spine_strength, no_upscale, vol_keys, lang)
+    (dir, lay, fit, anim, scroll, resume, theme, perf, spine, spine_strength, no_upscale, vol_keys, lang, ai)
 }
 
 /// Persist viewing options as
-/// "dir,layout,fit,anim,scroll,resume,theme,perf,spine,spine_strength,no_upscale,vol_keys,lang".
+/// "dir,layout,fit,anim,scroll,resume,theme,perf,spine,spine_strength,no_upscale,vol_keys,lang,ai".
 #[allow(clippy::too_many_arguments)]
 fn save_view(
     path: &Path,
@@ -296,6 +301,7 @@ fn save_view(
     no_upscale: bool,
     vol_keys: VolKeys,
     lang: Option<Lang>,
+    ai: bool,
 ) {
     let d = if dir == Direction::Rtl { "rtl" } else { "ltr" };
     let l = lay.label();
@@ -315,7 +321,8 @@ fn save_view(
     let nu = if no_upscale { "noupscale" } else { "stretch" };
     let vk = vol_keys.label();
     let lg = lang.map_or("system", Lang::token);
-    write_atomic(path, &format!("{d},{l},{f},{a},{s},{r},{t},{p},{sp},{ss},{nu},{vk},{lg}"));
+    let ai = if ai { "ai" } else { "noai" };
+    write_atomic(path, &format!("{d},{l},{f},{a},{s},{r},{t},{p},{sp},{ss},{nu},{vk},{lg},{ai}"));
 }
 
 pub(crate) fn load_progress(path: &std::path::Path, codec: &KeyCodec) -> HashMap<String, (u32, u32)> {

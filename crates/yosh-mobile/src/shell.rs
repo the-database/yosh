@@ -182,6 +182,7 @@ impl Shell {
                 false,
                 VolKeys::Off,
                 None,
+                false,
             ));
         let (open_tx, open_rx) = std::sync::mpsc::channel();
         let (sib_tx, sib_rx) = std::sync::mpsc::channel();
@@ -396,6 +397,11 @@ impl ApplicationHandler for Shell {
         // Landing decodes schedule their own frame from the worker thread; every
         // pool this reader builds inherits the callback.
         reader.set_waker(self.frame_waker.clone());
+        // AI upscaling, where the platform has it and it was left on.
+        let upscale_on = self.init_view.13 && self.platform.can_upscale();
+        if upscale_on {
+            reader.set_upscaler(self.platform.upscaler(self.frame_waker.clone()));
+        }
         let (thumb_tx, thumb_rx) = std::sync::mpsc::channel();
         let (series_tx, series_rx) = std::sync::mpsc::channel();
         let (info_tx, info_rx) = std::sync::mpsc::channel();
@@ -453,6 +459,7 @@ impl ApplicationHandler for Shell {
             resume_on_startup: self.init_view.5,
             vol_keys: self.init_view.11,
             lang_pref: self.init_view.12,
+            upscale_on,
             system_lang,
             spine_shadow_on: self.init_view.8,
             spine_shadow_strength: self.init_view.9,

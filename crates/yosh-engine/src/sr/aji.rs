@@ -71,8 +71,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use yosh_image::aji::{Aji, Context, ContextParams, LoadParams, Memory, Model, ModelState, Pixels, PixelsMut, Upscaled};
-pub use yosh_image::aji::{Backend, Device, is_native_unsupported, library_loads, native_unsupported_reason};
+use yosh_image::aji::{Context, ContextParams, LoadParams, Memory, Model, ModelState, Pixels, PixelsMut, Upscaled};
+pub use yosh_image::aji::{Aji, Backend, Device, is_native_unsupported, library_loads, native_unsupported_reason};
 use yosh_image::tiles::{self, Budget, MemoryUse, Shape};
 
 use super::native::{self, NativeLog, NativeReport, NativeUse};
@@ -380,7 +380,20 @@ impl AjiUpscaler {
         rules: Vec<SrRule>,
         waker: Option<Waker>,
     ) -> Result<Self, String> {
-        let aji = load_aji(dir)?;
+        Self::with_aji(load_aji(dir)?, dir, backend, device, rules, waker)
+    }
+
+    /// [`AjiUpscaler::new`] over a libaji already loaded from elsewhere ([`Aji::load_file`]):
+    /// where code may only load from the app bundle (iPadOS bundles `libaji_metal.dylib`), `dir`
+    /// is just the writable add-on folder (its `models/` and `cache/`).
+    pub fn with_aji(
+        aji: Aji,
+        dir: &Path,
+        backend: Backend,
+        device: &Device,
+        rules: Vec<SrRule>,
+        waker: Option<Waker>,
+    ) -> Result<Self, String> {
         let native_lines = NativeLines::default();
         let ctx = open_context(&aji, dir, backend, device.id, &native_lines)?;
         let fallback = (backend == Backend::TensorRtRtx).then(|| Fallback::new(Backend::TensorRt));

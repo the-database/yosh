@@ -138,6 +138,9 @@ pub(crate) struct App {
     /// Performance profile (persisted in view.txt; toggled in options). Applied
     /// live by `apply_perf` — no book reopen.
     pub(crate) perf: PerfPref,
+    /// AI upscaling switched on (persisted; meaningful where `Platform::can_upscale`). The
+    /// reader holds the upscaler while it's on.
+    pub(crate) upscale_on: bool,
     /// The tier the hardware probe chose, used whenever `perf` is `Auto`. Probed
     /// once per GPU build (a resume re-probes, which is free and correct).
     pub(crate) auto_tier: DeviceTier,
@@ -392,6 +395,7 @@ impl App {
         // thumbnail tail (`JobsKey` doesn't capture budget fields, so without this
         // the memoized key would suppress the very prefetch that refills the pool).
         pool.set_waker(self.reader.waker.clone());
+        pool.set_upscaler(self.reader.upscaler.clone());
         self.reader.pool = Some(pool);
         self.reader.invalidate_jobs();
         self.reader.prefetch();
@@ -612,6 +616,8 @@ impl App {
         let cur_scroll = self.reader.scroll_mode;
         let cur_theme = self.theme;
         let cur_perf = self.perf;
+        // AI upscaling row: shown only where the platform has it.
+        let cur_ai = self.platform.can_upscale().then_some(self.upscale_on);
         let cur_rotation = self.reader.rotation;
         let drag_seam = self.reader.drag_seam();
         let cur_zoom = self.reader.zoom;
@@ -756,6 +762,7 @@ impl App {
         let mut set_scroll: Option<bool> = None;
         let mut set_theme: Option<ThemePref> = None;
         let mut set_perf: Option<PerfPref> = None;
+        let mut set_ai: Option<bool> = None;
         let mut toggle_offset = false;
         let mut rotate = false;
         let mut cycle_fit = false;
@@ -1035,6 +1042,7 @@ impl App {
                         cur_scroll,
                         cur_theme,
                         cur_perf,
+                        cur_ai,
                         cur_rotation,
                         &mut set_dir,
                         &mut set_layout,
@@ -1049,6 +1057,7 @@ impl App {
                         &mut set_scroll,
                         &mut set_theme,
                         &mut set_perf,
+                        &mut set_ai,
                         &mut toggle_offset,
                         &mut rotate,
                         top_inset_pt,
@@ -1246,6 +1255,17 @@ impl App {
         if let Some(p) = set_perf {
             self.perf = p;
             self.apply_perf(); // live: no reopen, current page stays on screen
+            self.persist_view();
+            self.window.request_redraw();
+        }
+        if let Some(on) = set_ai {
+            // Off drops the upscaler (its models and GPU memory) and reverts upscaled pages
+            // in place; on makes one and queues the pages in reach.
+            self.upscale_on = on;
+            let up = if on { self.platform.upscaler(self.frame_waker.clone()) } else { None };
+            self.reader.set_upscaler(up);
+            self.reader.invalidate_jobs();
+            self.reader.prefetch();
             self.persist_view();
             self.window.request_redraw();
         }
