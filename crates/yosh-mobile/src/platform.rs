@@ -26,6 +26,12 @@ pub trait Platform: 'static {
     fn launch_picker(&self);
     /// The identity key of a document the picker has returned, if one has.
     fn take_picked(&self) -> Option<String>;
+    /// The identity key of a document another app opened in this one ("Open in"), if one is
+    /// waiting. Checked on every frame and at launch (where it wins over resuming), so it
+    /// must be cheap; opened through `open_picked` like a picked one.
+    fn take_opened(&self) -> Option<String> {
+        None
+    }
     /// Resolve a picked document's key on this thread and return the job that
     /// reads it. `None` = it couldn't be opened (already logged).
     fn open_picked(&self, key: &str) -> Option<PickedJob>;

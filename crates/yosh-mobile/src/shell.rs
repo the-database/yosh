@@ -479,6 +479,38 @@ impl ApplicationHandler for Shell {
         {
             self.picker_pending = false;
             self.open_picked(&uri);
+        } else if let Some(uri) = self.platform.take_opened() {
+            // A book another app opened in this one (on a cold launch, the reason it
+            // started). Under it goes the book that was showing if it's still parked (no
+            // I/O), which a failed open leaves on screen; otherwise a failed open lands on
+            // the library rather than the empty-state card.
+            let under = match (rebuild_book, self.parked_source.take()) {
+                (Some(key), Some((k, src))) if k == key => {
+                    self.open_comic(key, src);
+                    true
+                }
+                (_, parked) => {
+                    self.parked_source = parked;
+                    false
+                }
+            };
+            if self.open_picked(&uri) {
+                self.resume_fallback = !under; // after: start_open clears it
+            } else if !under {
+                self.open_library();
+            }
+        } else if self.opening.is_some() {
+            // An open started before this rebuild (a book handed over just before the app
+            // came back) is still running: let it land rather than supersede it by
+            // reopening what was showing. The parked book goes under it if it's that one;
+            // otherwise a failed open lands on the library.
+            match (rebuild_book, self.parked_source.take()) {
+                (Some(key), Some((k, src))) if k == key => self.open_comic(key, src),
+                (_, parked) => {
+                    self.parked_source = parked;
+                    self.resume_fallback = true;
+                }
+            }
         } else if let Some(key) = rebuild_book {
             // The book that was open is almost always still *parked* — the source
             // outlives the App teardown above — so re-attach it directly: zero I/O,
@@ -627,7 +659,9 @@ impl ApplicationHandler for Shell {
                     && let Some(uri) = self.platform.take_picked()
                 {
                     self.picker_pending = false;
-                    self.open_picked(&uri);
+                    self.open_handed(&uri);
+                } else if let Some(uri) = self.platform.take_opened() {
+                    self.open_handed(&uri);
                 }
                 // The single drain point for everything the shell's background
                 // threads produce (opens, sibling listings, recents existence).
