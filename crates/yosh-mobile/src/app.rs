@@ -375,6 +375,9 @@ impl App {
         self.reader.actual_cap_vh = b.actual_cap_vh;
         self.reader.lq_thumb_h = b.lq_thumb_h;
         self.reader.lq_tier = b.lq_tier;
+        self.reader.sr_ahead = b.sr_ahead;
+        self.reader.sr_behind = b.sr_behind;
+        self.reader.sr_master_mb = b.sr_master_mb;
         self.reader.cache.set_cap(b.cache_cap, current);
         self.reader.lq_cache.set_cap(b.lq_cap, current);
         self.reader.tex_pool.set_max_total(b.texpool_max);
@@ -396,6 +399,12 @@ impl App {
         // the memoized key would suppress the very prefetch that refills the pool).
         pool.set_waker(self.reader.waker.clone());
         pool.set_upscaler(self.reader.upscaler.clone());
+        // Same pages, same upscaler: keep what the SR lane already upscaled (the new
+        // reach prunes it on the next prefetch).
+        if let Some(old) = &self.reader.pool {
+            pool.adopt_sr_masters(old);
+        }
+        pool.set_sr_master_budget((b.sr_master_mb as usize) << 20);
         self.reader.pool = Some(pool);
         self.reader.invalidate_jobs();
         self.reader.prefetch();
@@ -1258,11 +1267,14 @@ impl App {
             self.persist_view();
             self.window.request_redraw();
         }
-        if let Some(on) = set_ai {
+        if let Some(on) = set_ai
+            && on != self.upscale_on
+        {
             // Off drops the upscaler (its models and GPU memory) and reverts upscaled pages
-            // in place; on makes one and queues the pages in reach.
-            self.upscale_on = on;
+            // in place; on makes one and queues the pages in reach, and stays off if it
+            // can't start (logged).
             let up = if on { self.platform.upscaler(self.frame_waker.clone()) } else { None };
+            self.upscale_on = up.is_some();
             self.reader.set_upscaler(up);
             self.reader.invalidate_jobs();
             self.reader.prefetch();

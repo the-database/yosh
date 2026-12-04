@@ -397,10 +397,16 @@ impl ApplicationHandler for Shell {
         // Landing decodes schedule their own frame from the worker thread; every
         // pool this reader builds inherits the callback.
         reader.set_waker(self.frame_waker.clone());
-        // AI upscaling, where the platform has it and it was left on.
-        let upscale_on = self.init_view.13 && self.platform.can_upscale();
-        if upscale_on {
-            reader.set_upscaler(self.platform.upscaler(self.frame_waker.clone()));
+        // AI upscaling, where the platform has it and it was left on. A build without it
+        // keeps the setting for one that has it; one that fails to start turns it off
+        // (saved below), so it isn't retried on every resume.
+        let mut upscale_on = self.init_view.13;
+        let mut upscale_failed = false;
+        if upscale_on && self.platform.can_upscale() {
+            let up = self.platform.upscaler(self.frame_waker.clone());
+            upscale_failed = up.is_none();
+            upscale_on = !upscale_failed;
+            reader.set_upscaler(up);
         }
         let (thumb_tx, thumb_rx) = std::sync::mpsc::channel();
         let (series_tx, series_rx) = std::sync::mpsc::channel();
@@ -453,7 +459,7 @@ impl ApplicationHandler for Shell {
             browse_tx,
             browse_rx,
             browse_pending: false,
-            view_dirty: false,
+            view_dirty: upscale_failed,
             libroot_dirty: false,
             layout_mode: self.init_view.1,
             resume_on_startup: self.init_view.5,
@@ -585,6 +591,11 @@ impl ApplicationHandler for Shell {
         if let Some(app) = self.app.as_mut() {
             if let Some(pool) = &app.reader.pool {
                 pool.park();
+            }
+            // Give back the upscaler's models and GPU memory while away (refused if a page
+            // is still mid-inference; `resumed` makes a new upscaler anyway).
+            if let Some(up) = &app.reader.upscaler {
+                up.release_gpu();
             }
             // The LQ preview tier is the single biggest thing we hold (up to
             // `lq_cap` GPU textures for the whole volume) and the most rebuildable:
