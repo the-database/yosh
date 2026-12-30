@@ -25,6 +25,7 @@ mod ja;
 mod ko;
 mod pt;
 mod ru;
+mod uk;
 mod zh_hans;
 mod zh_hant;
 
@@ -38,6 +39,7 @@ pub enum Lang {
     Fr,
     De,
     Ru,
+    Uk,
     Ja,
     ZhHans,
     ZhHant,
@@ -46,13 +48,14 @@ pub enum Lang {
 
 impl Lang {
     /// Picker order.
-    pub const ALL: [Lang; 10] = [
+    pub const ALL: [Lang; 11] = [
         Lang::En,
         Lang::Es,
         Lang::Pt,
         Lang::Fr,
         Lang::De,
         Lang::Ru,
+        Lang::Uk,
         Lang::Ja,
         Lang::ZhHans,
         Lang::ZhHant,
@@ -68,6 +71,7 @@ impl Lang {
             Lang::Fr => "Français",
             Lang::De => "Deutsch",
             Lang::Ru => "Русский",
+            Lang::Uk => "Українська",
             Lang::Ja => "日本語",
             Lang::ZhHans => "简体中文",
             Lang::ZhHant => "繁體中文",
@@ -84,6 +88,7 @@ impl Lang {
             Lang::Fr => "fr",
             Lang::De => "de",
             Lang::Ru => "ru",
+            Lang::Uk => "uk",
             Lang::Ja => "ja",
             Lang::ZhHans => "zh-Hans",
             Lang::ZhHant => "zh-Hant",
@@ -110,6 +115,7 @@ impl Lang {
             Some("fr") => Lang::Fr,
             Some("de") => Lang::De,
             Some("ru") => Lang::Ru,
+            Some("uk") => Lang::Uk,
             Some("ja") => Lang::Ja,
             Some("ko") => Lang::Ko,
             Some("zh") => {
@@ -130,7 +136,7 @@ impl Lang {
     /// The non-CJK languages show CJK only in file names, most often Japanese.
     pub fn cjk_face(self) -> u32 {
         match self {
-            Lang::En | Lang::Es | Lang::Pt | Lang::Fr | Lang::De | Lang::Ru | Lang::Ja => 0,
+            Lang::En | Lang::Es | Lang::Pt | Lang::Fr | Lang::De | Lang::Ru | Lang::Uk | Lang::Ja => 0,
             Lang::Ko => 1,
             Lang::ZhHans => 2,
             Lang::ZhHant => 3,
@@ -145,6 +151,7 @@ impl Lang {
             Lang::Fr => &fr::FR,
             Lang::De => &de::DE,
             Lang::Ru => &ru::RU,
+            Lang::Uk => &uk::UK,
             Lang::Ja => &ja::JA,
             Lang::ZhHans => &zh_hans::ZH_HANS,
             Lang::ZhHant => &zh_hant::ZH_HANT,
@@ -735,6 +742,7 @@ mod tests {
             ("de-DE", Lang::De),
             ("de-AT", Lang::De),
             ("ru-RU", Lang::Ru),
+            ("uk-UA", Lang::Uk),
             ("en-US", Lang::En),
             ("it-IT", Lang::En),
             ("C", Lang::En),
