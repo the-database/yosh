@@ -10,7 +10,7 @@ edition = "2024"
 # ico) and archive crates (zip/unrar/sevenz-rust2) live there, not here.
 yosh-engine = { path = "../yosh-engine" }
 winit = "0.30.13"
-wgpu = "30"
+wgpu = "31"
 egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }  # egui's fonts as before 0.37 (no longer default): Ubuntu, Hack, and the emoji/symbol fonts the chrome uses (⟳, …)
 egui-wgpu = "0.38"
 egui-winit = "0.38"

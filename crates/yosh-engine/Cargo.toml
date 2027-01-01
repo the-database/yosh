@@ -27,7 +27,7 @@ sr = ["yosh-image/aji", "dep:libloading"]
 # The GPU-free imaging core: decoders, ICC, tone curves, HQ resize, page sources.
 # default-features off so the engine's own `rar` feature decides (Android drops it).
 yosh-image = { path = "../yosh-image", default-features = false }
-wgpu = "30"
+wgpu = "31"
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
 # GIF/WebP animation frames, thumbnails, the info overlay's format probe.
@@ -52,4 +52,4 @@ jpeg-encoder = "0.7.1"
 # wgpu's stub backend (`Device::noop`), so `gesture.rs`'s tests can build a real
 # `Reader` — which needs a Device/Queue — with no GPU and no windowing. Resolver 2
 # keeps this feature out of every non-test build of the crate.
-wgpu = { version = "30", features = ["noop"] }
+wgpu = { version = "31", features = ["noop"] }

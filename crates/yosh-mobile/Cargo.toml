@@ -18,7 +18,7 @@ rar = ["yosh-engine/rar"]
 [dependencies]
 # default-features off so the `rar` feature above decides.
 yosh-engine = { path = "../yosh-engine", default-features = false }
-wgpu = "30"
+wgpu = "31"
 winit = "0.30.13"
 log = "0.4"
 # egui chrome (seekbar / library). egui-winit's default features pull arboard
